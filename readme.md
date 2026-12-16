@@ -47,6 +47,8 @@ tool explicitly opens.
 **Web & projects**
 - Grounded web search (news, research, price, compare)
 - Browser control: navigate, tabs, scroll, click by visible text
+- DOM-level browser automation through Playwright MCP in your own Chrome:
+  click/fill/select by element ref, snapshots, forms - with an allowlist
 - Staged project workflow: `project_plan → project_build → run_tests →
   project_fix → project_verify`
 - Website builder: plans pages, sections, a design system and real copy, then
@@ -217,6 +219,26 @@ WhatsApp tools.
 Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 `list_notes`, `delete_note`, `recall_memory`, `undo`, `screen_process`,
 `close_camera`, `system_status`, `manage_monitor`, `shutdown_stonica`.
+
+### Browser automation (Playwright MCP)
+
+`browser_control` handles navigation and window-level work. In-page work
+(clicking a named link or button, filling a form, selecting an option, reading
+a page) goes through the bundled Playwright MCP server, which drives your own
+Chrome so existing logins already work:
+
+1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+   in Chrome.
+2. Start Stonica. The first browser action opens a connect page - approve it
+   and pick the tabs (or a tab group) it may control.
+3. The server runs as the `playwright` entry in `config/mcp_servers.json`
+   (`--extension --browser chrome`), with a narrow allowlist: snapshot, find,
+   click, type, fill form, select option, press key, hover, tabs, navigate,
+   screenshot. Code execution, cookie/storage writes, uploads and browser close
+   are not exposed.
+
+The model is told to snapshot first and use the element refs from the snapshot,
+and to confirm before submitting a form, sending a message or buying anything.
 
 ---
 

@@ -15,9 +15,11 @@ between the two:
 
 Read-only by default: a server whose config says "read_only": true has every
 tool whose name looks like a write action hidden from the model AND refused at
-call time. The WhatsApp server that ships with this module exposes no send
-tools at all; the filter exists so a future server cannot quietly hand the
-model a "send" button.
+call time. A server can also list "allow_tools" (only these exist) or
+"exclude_tools" (hide exactly these), which is how the Playwright bridge keeps
+its DOM actions but never exposes code execution or file upload. The WhatsApp
+server that ships with this module exposes no send tools at all; the filters
+exist so a future server cannot quietly hand the model a "send" button.
 
 Design notes
 ------------
@@ -120,6 +122,16 @@ _WRITE_TOKENS = frozenset(
         "copy",
         "schedule",
         "publish",
+        # Browser/UI actions are writes too: a read-only server may inspect a
+        # page (snapshot/find/get) but must not click, type, navigate or upload.
+        "click",
+        "type",
+        "fill",
+        "press",
+        "select",
+        "navigate",
+        "drag",
+        "upload",
     }
 )
 
@@ -147,9 +159,45 @@ _DEFAULT_CONFIG: dict[str, Any] = {
         },
         "playwright": {
             "enabled": True,
-            "read_only": True,
+            "read_only": False,
             "command": "npx.cmd",
-            "args": ["@playwright/mcp@latest", "--headless"],
+            # Extension mode drives the user's own Chrome tab group, so their
+            # existing logins (Gmail, portals, dashboards) just work. Narrow
+            # allowlist: DOM navigation/form tools only - no code execution,
+            # no cookie/storage writes, no file uploads, no browser close.
+            "args": [
+                "-y",
+                "@playwright/mcp@latest",
+                "--extension",
+                "--browser",
+                "chrome",
+                "--session-name",
+                "Stonica",
+                "--session-color",
+                "cyan",
+                "--timeout-action",
+                "10000",
+                "--timeout-navigation",
+                "60000",
+            ],
+            "allow_tools": [
+                "browser_navigate",
+                "browser_navigate_back",
+                "browser_snapshot",
+                "browser_find",
+                "browser_click",
+                "browser_type",
+                "browser_fill_form",
+                "browser_select_option",
+                "browser_press_key",
+                "browser_hover",
+                "browser_tabs",
+                "browser_take_screenshot",
+                "browser_wait_for",
+            ],
+            # npx checks the registry for @latest on every spawn, which can take
+            # a minute on a cold cache; the default 25s would time out.
+            "timeout": 120,
             "cwd": ".",
             "env": {},
         },
@@ -338,6 +386,29 @@ def _format_call_result(result: Any) -> str:
     if len(text) > _RESULT_LIMIT:
         text = text[:_RESULT_LIMIT] + "\n…(truncated)"
     return text
+
+
+def _exception_detail(exc: BaseException) -> str:
+    """Deepest readable message from an ExceptionGroup.
+
+    anyio wraps subprocess failures in a TaskGroup error whose str() is just
+    "unhandled errors in a TaskGroup (1 sub-exception)", which hid the real
+    cause (a missing command, a bad argument) from the log.
+    """
+    parts: list[str] = []
+
+    def walk(error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for sub in error.exceptions:
+                walk(sub)
+            return
+        text = str(error).strip()
+        # Some exceptions carry no message at all (TimeoutError, CancelledError);
+        # the type name is then the only thing that explains the failure.
+        parts.append(f"{type(error).__name__}: {text}" if text else type(error).__name__)
+
+    walk(exc)
+    return "; ".join(dict.fromkeys(parts)) or str(exc)
 
 
 @dataclass
@@ -645,11 +716,13 @@ class McpManager:
         if entry is None:
             return f"Unknown MCP tool: {full_name}"
         state, original = entry
-        if state.read_only and self._looks_writeful(original):
-            return (
-                f"MCP tool '{original}' is a write action and this server is "
-                f"read-only. Refusing to run it."
-            )
+        if not self._tool_allowed(state, original):
+            if state.read_only and self._looks_writeful(original):
+                return (
+                    f"MCP tool '{original}' is a write action and this server is "
+                    f"read-only. Refusing to run it."
+                )
+            return f"MCP tool '{original}' is not enabled for this server."
         if state.session is None or self._loop is None:
             return f"The '{state.name}' MCP server is not connected" + (
                 f": {state.error}" if state.error else "."
@@ -685,6 +758,33 @@ class McpManager:
     def _looks_writeful(tool_name: str) -> bool:
         tokens = [t for t in re.split(r"[^a-z0-9]+", (tool_name or "").lower()) if t]
         return any(token in _WRITE_TOKENS for token in tokens)
+
+    def _tool_allowed(self, state: "_ServerState", tool_name: str) -> bool:
+        """True when this tool may be shown to the model and called.
+
+        ``allow_tools`` is an allowlist (when present, nothing else exists),
+        ``exclude_tools`` is a denylist, and read-only still blocks anything
+        that looks like a write. Keys are case-insensitive.
+        """
+        name = (tool_name or "").strip().lower()
+        config = getattr(state, "config", None) or {}
+
+        def names(key: str) -> set[str]:
+            raw = config.get(key) or []
+            if isinstance(raw, str):
+                raw = [raw]
+            return {
+                str(item).strip().lower()
+                for item in raw
+                if str(item).strip()
+            }
+
+        allow = names("allow_tools")
+        if allow and name not in allow:
+            return False
+        if name in names("exclude_tools"):
+            return False
+        return not (state.read_only and self._looks_writeful(tool_name))
 
     # ── webhook ─────────────────────────────────────────────────────────────
 
@@ -1000,8 +1100,9 @@ class McpManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            state.error = str(exc)
-            self._log(f"{state.name}: failed — {exc}")
+            detail = _exception_detail(exc)
+            state.error = detail
+            self._log(f"{state.name}: failed — {detail}")
         finally:
             state.session = None
             state.tools = []
@@ -1027,7 +1128,7 @@ class McpManager:
                 original = str(getattr(tool, "name", "") or "").strip()
                 if not original:
                     continue
-                if state.read_only and self._looks_writeful(original):
+                if not self._tool_allowed(state, original):
                     continue
                 full = _gemini_name(state.name, original)
                 if full in tool_map:

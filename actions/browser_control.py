@@ -244,10 +244,12 @@ def _find_text(needle: str):
 TOOL = {
     "name": "browser_control",
     "description": (
-        "Controls the web browser. ALWAYS use this for browser requests: "
+        "Controls the web browser for navigation and window-level work: "
         "navigate, new_tab, search, youtube, list_tabs, switch_tab, close_tab, "
-        "scroll, back, forward, refresh, open_link, click, type, screenshot, "
-        "close, maximize."
+        "scroll, back, forward, refresh, screenshot, close, maximize. For "
+        "in-page DOM work (click a link or button by its name, fill a form, "
+        "select an option, read the page) use the mcp__playwright__browser_* "
+        "tools with a snapshot first."
     ),
     "parameters": {
         "type": "OBJECT",

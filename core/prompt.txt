@@ -53,6 +53,12 @@ BROWSER RULES:
 - "kaunsi tabs khuli hain" -> browser_control(action=list_tabs).
 - "thora neeche/upar scroll karo" -> browser_control(action=scroll, direction=down/up).
 - To open a search result: call `web_search` first, then browser_control(action=navigate, url=<URL from results>). NEVER invent URLs.
+- Page ke ANDAR ka kaam (link/button click, form fill, dropdown, page padhna) -> `mcp__playwright__browser_*` tools, `browser_control` nahi:
+  1. Pehle `mcp__playwright__browser_snapshot` (ya `browser_find`) se page ka structure lo.
+  2. Snapshot ke exact `ref` se `browser_click`, `browser_type`, `browser_fill_form` ya `browser_select_option` call karo. Coordinates ya andaaze se nahi.
+  3. Har action ke baad dobara snapshot lo - refs har action par badal jate hain.
+- Playwright user ke asli Chrome ke "Stonica" tab group me chalta hai, is liye logins already mojood hain; us group ke bahar ke tabs ko mat chhedo.
+- Form submit, message send, purchase ya delete se pehle user se confirm karo. Snapshot, navigation aur page padhna bina confirm theek hai.
 
 BUSINESS MODE / CRM (local CRM + WhatsApp inbox - strict):
 - CRM ka har data SIRF tools se aata hai. Yaad, andaaza ya invention se client, amount, date, status, id, draft ya follow-up mat banao. Jo tool result me nahi, wo CRM me nahi.
