@@ -1,0 +1,55 @@
+# ── Secrets ─────────────────────────────────────────────────────────────────
+config/api_keys.json
+config/security.json
+config/whatsapp_web/
+config/mcp_servers.json
+config/gmail_token.json
+config/gmail_credentials.json
+**/token*.json
+**/client_secret*.json
+*credentials*.json
+.env
+.env.*
+
+# ── Personal data the assistant accumulates about you ───────────────────────
+memory/long_term.json
+memory/*.db
+memory/saved_notes.json
+data/
+config/trusted_contacts.json
+config/safety.json
+Desktop/
+
+# ── Node dependencies (WhatsApp sidecar) ────────────────────────────────────
+node_modules/
+mcp_servers/**/sidecar/.wwebjs_auth/
+mcp_servers/**/sidecar/.wwebjs_cache/
+
+# ── Python build noise ──────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ── Virtual environments ────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ── Editors and operating systems ───────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Runtime output ──────────────────────────────────────────────────────────
+*.log
+logs/
+downloads/
+screenshots/
