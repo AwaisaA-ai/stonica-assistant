@@ -35,7 +35,7 @@ def project_snapshot(parameters: dict, player=None, session_memory=None) -> str:
     if not project.exists():
         return f"That project does not exist: {project}"
 
-    message = str(parameters.get("message") or "JARVIS snapshot before build")
+    message = str(parameters.get("message") or "Stonica snapshot before build")
 
     with contextlib.suppress(Exception):
         if not _is_git_repo(project):

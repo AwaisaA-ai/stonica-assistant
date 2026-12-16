@@ -12,7 +12,7 @@ def business_export(parameters: dict, player=None, session_memory=None) -> str:
     raw = str(parameters.get("path") or "").strip()
     # Path("") is "." (truthy), so the old default check never fired and an
     # export without a path crashed on with_suffix(). Build the default first.
-    path = Path(raw).expanduser() if raw else Path.home() / "Desktop" / "JARVIS_CRM.xlsx"
+    path = Path(raw).expanduser() if raw else Path.home() / "Desktop" / "Stonica_CRM.xlsx"
     if path.suffix.lower() != ".xlsx":
         path = path.with_suffix(".xlsx")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,13 +49,13 @@ TOOL = {
     "name": "business_export",
     "description": (
         "Exports the local business CRM into an Excel workbook (clients, notes, "
-        "quotes, projects, follow-ups, drafts). Defaults to Desktop/JARVIS_CRM.xlsx "
+        "quotes, projects, follow-ups, drafts). Defaults to Desktop/Stonica_CRM.xlsx "
         "and overwrites that file; pass path for a separate copy."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "path": {"type": "STRING", "description": "Output path; defaults to Desktop/JARVIS_CRM.xlsx."},
+            "path": {"type": "STRING", "description": "Output path; defaults to Desktop/Stonica_CRM.xlsx."},
         },
         "required": [],
     },

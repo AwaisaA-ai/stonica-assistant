@@ -26,7 +26,7 @@ def _log(player, message: str) -> None:
 def _offline_hint(exc: Exception) -> str:
     return (
         f"WhatsApp contacts read nahi ho paye: {exc}. "
-        "JARVIS chalayein aur WhatsApp ko QR se link karein, phir dobara poochein."
+        "Stonica chalayein aur WhatsApp ko QR se link karein, phir dobara poochein."
     )
 
 
@@ -34,12 +34,12 @@ def _not_linked(state: str) -> str:
     if state == "qr":
         return (
             "WhatsApp abhi linked nahi hai (QR scan pending). "
-            "JARVIS mein WhatsApp QR scan karein, phir contact list poochhein."
+            "Stonica mein WhatsApp QR scan karein, phir contact list poochhein."
         )
     if state in ("off", "error", "disconnected", ""):
         return (
             f"WhatsApp bridge ready nahi hai (state: {state or 'off'}). "
-            "JARVIS chalayein taake sidecar boot ho."
+            "Stonica chalayein taake sidecar boot ho."
         )
     return f"WhatsApp abhi ready nahi hai (state: {state})."
 
@@ -243,7 +243,7 @@ def whatsapp_contact(parameters: dict, player=None, session_memory=None) -> str:
 
         phone = _wa.digits(number)
         detail = (
-            f"JARVIS is about to SAVE this WhatsApp contact:\n"
+            f"Stonica is about to SAVE this WhatsApp contact:\n"
             f"Name: {name}\nNumber: +{phone}\n\n"
             "This writes to your WhatsApp address book."
         )

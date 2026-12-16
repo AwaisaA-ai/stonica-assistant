@@ -96,7 +96,7 @@ def prompt_unlock(parent=None) -> bool:
         from PyQt6.QtWidgets import QDialog, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
         dialog = QDialog(parent)
-        dialog.setWindowTitle("JARVIS — Locked")
+        dialog.setWindowTitle("Stonica — Locked")
         dialog.setFixedSize(360, 200)
         dialog.setStyleSheet("background:#070503; color:#f0e4c2;")
         layout = QVBoxLayout(dialog)

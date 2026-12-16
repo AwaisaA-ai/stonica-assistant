@@ -1,7 +1,7 @@
 """
-MCP client bridge for JARVIS.
+MCP client bridge for Stonica.
 
-JARVIS speaks the Gemini Live API, not MCP. This module is the translator
+Stonica speaks the Gemini Live API, not MCP. This module is the translator
 between the two:
 
   * it starts the MCP servers listed in config/mcp_servers.json — local ones
@@ -10,7 +10,7 @@ between the two:
     servers can both have a "search" tool),
   * routes the model's tool calls back to the right server,
   * and receives push events (new WhatsApp message, QR ready, ...) over a
-    localhost-only webhook so JARVIS can *tell* the user something happened
+    localhost-only webhook so Stonica can *tell* the user something happened
     without being asked first.
 
 Read-only by default: a server whose config says "read_only": true has every
@@ -21,7 +21,7 @@ model a "send" button.
 
 Design notes
 ------------
-MCP is async and long-lived; JARVIS's Live loop is async too but its config is
+MCP is async and long-lived; Stonica's Live loop is async too but its config is
 built synchronously. Rather than sprinkle `await` through main.py, the bridge
 runs its own asyncio loop on a daemon thread. The public methods are ordinary
 blocking calls, which is exactly what `run_in_executor` expects. A broken MCP
@@ -368,7 +368,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
     dispatches on them; that is also why they look unlike PEP 8 functions.
     """
 
-    server_version = "JarvisMCP/1"
+    server_version = "StonicaMCP/1"
 
     def _send(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -390,7 +390,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         if self.path.split("?", 1)[0] != "/event":
             self._send(404, {"error": "not found"})
             return
-        token = self.headers.get("X-Jarvis-Token", "")
+        token = self.headers.get("X-Stonica-Token", "")
         if not token or not secrets.compare_digest(token, manager.token):
             self._send(403, {"error": "forbidden"})
             return
@@ -602,7 +602,7 @@ class McpManager:
             return
         self._start_webhook()
         self._thread = threading.Thread(
-            target=self._thread_main, name="jarvis-mcp", daemon=True
+            target=self._thread_main, name="stonica-mcp", daemon=True
         )
         self._thread.start()
         self._log(
@@ -713,7 +713,7 @@ class McpManager:
             self._log(f"webhook could not start on port {requested}: {last_error}")
             return
         self._http_thread = threading.Thread(
-            target=self._httpd.serve_forever, name="jarvis-mcp-webhook", daemon=True
+            target=self._httpd.serve_forever, name="stonica-mcp-webhook", daemon=True
         )
         self._http_thread.start()
 
@@ -953,15 +953,15 @@ class McpManager:
         env.update({str(k): str(v) for k, v in (server_cfg.get("env") or {}).items()})
         env.update(
             {
-                "JARVIS_MCP_TOKEN": self.token,
-                "JARVIS_MCP_SERVER": state.name,
-                "JARVIS_BASE_DIR": str(self.base_dir),
+                "STONICA_MCP_TOKEN": self.token,
+                "STONICA_MCP_SERVER": state.name,
+                "STONICA_BASE_DIR": str(self.base_dir),
                 "PYTHONUNBUFFERED": "1",
                 "PYTHONIOENCODING": "utf-8",
             }
         )
         if self._actual_port:
-            env["JARVIS_MCP_WEBHOOK"] = f"http://127.0.0.1:{self._actual_port}/event"
+            env["STONICA_MCP_WEBHOOK"] = f"http://127.0.0.1:{self._actual_port}/event"
         timeout = float(server_cfg.get("timeout") or 25.0)
 
         try:

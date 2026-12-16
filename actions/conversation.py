@@ -1,4 +1,4 @@
-"""Everything JARVIS has heard and said, searchable across sessions."""
+"""Everything Stonica has heard and said, searchable across sessions."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def conversation(parameters: dict, player=None, session_memory=None) -> str:
 TOOL = {
     "name": "conversation",
     "description": (
-        "Recalls recent conversation or searches everything JARVIS has heard and "
+        "Recalls recent conversation or searches everything Stonica has heard and "
         "said in the last two weeks. Actions: recent, search, stats."
     ),
     "parameters": {

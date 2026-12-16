@@ -24,7 +24,7 @@ def _target_path(parameters: dict, language: str) -> Path:
         "css": ".css", "java": ".java", "c": ".c", "cpp": ".cpp", "go": ".go",
         "rust": ".rs", "php": ".php", "ruby": ".rb", "bash": ".sh",
     }.get(language.lower(), ".txt")
-    folder = Path.home() / "Desktop" / "JarvisCode"
+    folder = Path.home() / "Desktop" / "StonicaCode"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"snippet_{__import__('time').strftime('%Y%m%d_%H%M%S')}{suffix}"
 

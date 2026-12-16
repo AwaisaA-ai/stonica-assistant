@@ -1,5 +1,5 @@
 """
-JARVIS — the interface.
+Stonica — the interface.
 
 A dark HUD: metrics on the left, the activity log on the right, the reactor core
 (or holographic head) in the middle, and a content panel beneath it for anything
@@ -441,7 +441,7 @@ class HudCanvas(QWidget):
         )
 
     def _paint_reactor(self, p: QPainter, rect: QRectF) -> None:
-        """SVG-style Jarvis core: concentric rings, tick ring, centre readout."""
+        """SVG-style Stonica core: concentric rings, tick ring, centre readout."""
         cx = rect.center().x()
         cy = rect.center().y()
         u = min(rect.width(), rect.height()) / 400.0
@@ -1085,7 +1085,7 @@ class ConfirmBanner(_Overlay):
 
 
 class CustomizeOverlay(_Overlay):
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(460, 560)
@@ -1337,7 +1337,7 @@ class CustomizeOverlay(_Overlay):
 
 
 class MemoryOverlay(_Overlay):
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(560, 480)
@@ -1406,7 +1406,7 @@ class MemoryOverlay(_Overlay):
 
 
 class AudioDeviceOverlay(_Overlay):
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(420, 300)
@@ -1462,7 +1462,7 @@ class AudioDeviceOverlay(_Overlay):
 
 
 class TrustedContactsOverlay(_Overlay):
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(620, 500)
@@ -1625,7 +1625,7 @@ class TrustedContactsOverlay(_Overlay):
 
 
 class PluginOverlay(_Overlay):
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(560, 460)
@@ -1721,7 +1721,7 @@ _TOOL_GROUPS: list[tuple[str, set[str]]] = [
         "COMPUTER & SYSTEM",
         {
             "open_app", "computer_control", "computer_settings", "game_updater",
-            "bots", "proactive", "safety", "shutdown_jarvis", "system_monitor",
+            "bots", "proactive", "safety", "shutdown_stonica", "system_monitor",
         },
     ),
 ]
@@ -1749,10 +1749,10 @@ def _tool_group_rank(group: str) -> int:
 
 
 class ToolsOverlay(_Overlay):
-    """Searchable capability catalogue — the JARVIS equivalent of the
+    """Searchable capability catalogue — the Stonica equivalent of the
     reference HUD's agent cards and tool chips."""
 
-    def __init__(self, ui: "JarvisUI", parent=None):
+    def __init__(self, ui: "StonicaUI", parent=None):
         super().__init__(parent)
         self.ui = ui
         self.setFixedSize(640, 580)
@@ -3265,7 +3265,7 @@ class _RootShim:
         pass
 
 
-class JarvisUI:
+class StonicaUI:
     def __init__(self, face_path: str | None = None, size=None, show: bool = True):
         # Windows taskbar uses the AppUserModelID to decide which icon to show.
         # Without this, a python.exe process shows the Python icon.
@@ -3636,5 +3636,5 @@ class JarvisUI:
 
 
 def main():
-    ui = JarvisUI()
+    ui = StonicaUI()
     ui.root.mainloop()

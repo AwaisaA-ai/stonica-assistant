@@ -49,7 +49,7 @@ def token() -> str:
 
 
 def _headers() -> dict:
-    return {"Authorization": f"Bearer {token()}", "X-Jarvis-Token": token()} if token() else {}
+    return {"Authorization": f"Bearer {token()}", "X-Stonica-Token": token()} if token() else {}
 
 
 def is_enabled() -> bool:

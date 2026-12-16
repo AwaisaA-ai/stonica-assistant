@@ -33,7 +33,7 @@ def website_audit(parameters: dict, player=None, session_memory=None) -> str:
     try:
         response = requests.get(
             url, timeout=max(5, min(60, timeout)),
-            headers={"User-Agent": "JARVIS-Audit/1.0"},
+            headers={"User-Agent": "Stonica-Audit/1.0"},
         )
     except Exception as exc:
         return f"Could not reach {url}: {exc}"

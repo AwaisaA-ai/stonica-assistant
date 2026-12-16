@@ -165,7 +165,7 @@ TOOL = {
     "name": "project_plan",
     "description": (
         "STAGE 1 of the project workflow. Turns an idea into PLAN.md + plan.json "
-        "under ~/Desktop/JarvisProjects. Use it for software projects and for "
+        "under ~/Desktop/StonicaProjects. Use it for software projects and for "
         "websites (it plans pages, sections, design system and content). Show "
         "the plan to the user and wait for approval before project_build."
     ),

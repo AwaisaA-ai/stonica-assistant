@@ -34,7 +34,7 @@ def _context() -> str:
 def proactive(parameters: dict, player=None, session_memory=None) -> str:
     focus = str(parameters.get("focus") or "").strip()
     prompt = (
-        "You are JARVIS. Based on the context, give ONE short proactive suggestion "
+        "You are Stonica. Based on the context, give ONE short proactive suggestion "
         "that would genuinely help right now. If nothing is worth saying, reply "
         "exactly: NOTHING. No greeting, no explanation, Roman script, max 25 words.\n\n"
         + _context()

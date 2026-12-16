@@ -1,8 +1,8 @@
 {
-  "name": "jarvis-whatsapp-sidecar",
+  "name": "stonica-whatsapp-sidecar",
   "private": true,
   "version": "1.0.0",
-  "description": "Read-only WhatsApp Web bridge for JARVIS (MCP server talks to this on 127.0.0.1)",
+  "description": "Read-only WhatsApp Web bridge for Stonica (MCP server talks to this on 127.0.0.1)",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"

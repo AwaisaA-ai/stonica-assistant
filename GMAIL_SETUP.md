@@ -1,6 +1,6 @@
 # Gmail (OAuth) setup
 
-JARVIS talks to Gmail through Google's official API. No Gmail password is stored
+Stonica talks to Gmail through Google's official API. No Gmail password is stored
 anywhere — you sign in once in a browser and a refresh token is saved locally.
 
 This is a one-time setup for a personal Gmail account.
@@ -10,8 +10,8 @@ This is a one-time setup for a personal Gmail account.
 ## 1. Create a Google Cloud project
 
 1. Open <https://console.cloud.google.com/> and sign in with the Google account
-   JARVIS should use.
-2. Create a project (or select one), for example **JARVIS-Local**.
+   Stonica should use.
+2. Create a project (or select one), for example **Stonica-Local**.
 
 ## 2. Enable the Gmail API
 
@@ -22,7 +22,7 @@ This is a one-time setup for a personal Gmail account.
 
 1. **APIs & Services → OAuth consent screen**
 2. User type: **External** → **Create**
-3. App name `JARVIS`, your support email, your developer email.
+3. App name `Stonica`, your support email, your developer email.
 4. Add exactly these scopes:
    - `https://www.googleapis.com/auth/gmail.modify`
    - `https://www.googleapis.com/auth/gmail.send`
@@ -34,7 +34,7 @@ This is a one-time setup for a personal Gmail account.
 
 1. **APIs & Services → Credentials → Create credentials → OAuth client ID**
 2. Application type: **Desktop app**
-3. Name it **JARVIS Gmail** → **Create**
+3. Name it **Stonica Gmail** → **Create**
 4. Click **Download JSON**.
 
 ## 5. Install the file
@@ -49,7 +49,7 @@ next to `api_keys.json`. That is the only manual file step.
 
 ## 6. First consent
 
-Start JARVIS and ask:
+Start Stonica and ask:
 
 > "gmail status"
 
@@ -92,6 +92,6 @@ repeat from step 4. Nothing else stores Gmail state.
 
 ## Privacy
 
-The token lives only in `config/`, which is git-ignored. JARVIS only reads the
+The token lives only in `config/`, which is git-ignored. Stonica only reads the
 mail you ask about and only sends what you approved. Revoke access any time at
 <https://myaccount.google.com/permissions>.

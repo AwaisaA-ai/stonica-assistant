@@ -491,7 +491,6 @@ _WINDOW_ALIASES = {
     "powershell": ("powershell", "pwsh"),
     "task manager": ("taskmgr",),
     "stonica": ("python", "pythonw"),
-    "jarvis": ("python", "pythonw"),
 }
 
 _SKIP_TITLES = {
@@ -991,7 +990,7 @@ def computer_settings(parameters: dict, player=None, session_memory=None) -> str
                 return _confirm.request(
                     f"power_{power}",
                     f"{power.title()} the computer?",
-                    f"JARVIS is about to {power} this machine. "
+                    f"Stonica is about to {power} this machine. "
                     "Unsaved work in other apps may be lost.",
                     lambda: _power(power),
                 )

@@ -1,5 +1,5 @@
 """
-Pick which microphone and which speakers JARVIS uses.
+Pick which microphone and which speakers Stonica uses.
 
 sounddevice identifies devices by integer index, and those indices shift
 whenever a device appears or disappears. Storing index 3 means that after

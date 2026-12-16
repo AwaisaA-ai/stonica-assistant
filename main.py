@@ -1,5 +1,5 @@
 ﻿"""
-JARVIS â€” entry point and live-session controller.
+Stonica â€” entry point and live-session controller.
 
 The UI owns the window; this file owns the conversation. It connects to the
 Gemini Live API, streams the microphone, plays the reply, runs tools, and keeps
@@ -36,7 +36,7 @@ for _stream in ("stdout", "stderr"):
 
 
 class _Tee:
-    """Mirror console output into logs/jarvis.log so a closed window is not a
+    """Mirror console output into logs/stonica.log so a closed window is not a
     blind spot. A crash or a dropped session is diagnosable after the fact."""
 
     def __init__(self, *streams):
@@ -78,9 +78,9 @@ def _start_file_log() -> None:
     try:
         log_dir = Path(__file__).resolve().parent / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        path = log_dir / "jarvis.log"
+        path = log_dir / "stonica.log"
         if path.exists() and path.stat().st_size > 2_000_000:
-            old = log_dir / "jarvis.log.1"
+            old = log_dir / "stonica.log.1"
             with contextlib.suppress(Exception):
                 if old.exists():
                     old.unlink()
@@ -151,7 +151,7 @@ from memory.memory_manager import (
     search_memory,
     update_memory,
 )
-from ui import JarvisUI
+from ui import StonicaUI
 
 LIVE_MODEL = "models/gemini-3.1-flash-live-preview"
 
@@ -489,7 +489,7 @@ TOOL_DECLARATIONS = [
         },
     },
     {
-        "name": "shutdown_jarvis",
+        "name": "shutdown_stonica",
         "description": "Shut the assistant down.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
@@ -500,8 +500,8 @@ class _ReconnectSignal(Exception):
     pass
 
 
-class JarvisLive:
-    def __init__(self, ui: JarvisUI):
+class StonicaLive:
+    def __init__(self, ui: StonicaUI):
         self.ui = ui
         self.session = None
         self.audio_in_queue = None
@@ -661,7 +661,7 @@ class JarvisLive:
                 if result and result.get("ok"):
                     reply = str(result.get("reply") or "").strip()
                     to = str(result.get("to") or "contact")
-                    # Tell the live session what JARVIS sent, so it doesn't claim
+                    # Tell the live session what Stonica sent, so it doesn't claim
                     # ignorance and can inform the owner naturally.
                     if self._awake and self.session is not None and reply:
                         self.plugin_say(
@@ -1404,7 +1404,7 @@ class JarvisLive:
                     # tone now follows this tool result, and the saved setting
                     # seeds the next session anyway.
 
-            elif name == "shutdown_jarvis":
+            elif name == "shutdown_stonica":
                 self._shutting_down = True
                 result = "Shutting down."
 
@@ -2171,7 +2171,7 @@ def _save_session_summary() -> None:
 
 def main() -> None:
     _start_file_log()
-    ui = JarvisUI()
+    ui = StonicaUI()
 
     # The confirmation gate belongs to the interface, not to the model.
     confirm_gate.bind(
@@ -2191,7 +2191,7 @@ def main() -> None:
     if not _get_api_key():
         ui.wait_for_api_key()
 
-    live = JarvisLive(ui)
+    live = StonicaLive(ui)
     confirm_gate.set_notifier(live.on_confirm_result)
 
     def runner() -> None:
@@ -2205,7 +2205,7 @@ def main() -> None:
             with contextlib.suppress(Exception):
                 live._mcp.stop()
 
-    threading.Thread(target=runner, daemon=True, name="JarvisSession").start()
+    threading.Thread(target=runner, daemon=True, name="StonicaSession").start()
     ui.root.mainloop()
 
 

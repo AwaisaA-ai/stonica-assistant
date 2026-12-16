@@ -1,7 +1,7 @@
 """
 Shared plumbing for the staged project workflow.
 
-A project is a folder under ~/Desktop/JarvisProjects containing plan.json (the
+A project is a folder under ~/Desktop/StonicaProjects containing plan.json (the
 machine-readable plan), PLAN.md (the human copy) and last_result.json (the most
 recent test run). Every project tool reads and writes those three files, so the
 stages never disagree about what was planned or what failed.
@@ -21,7 +21,11 @@ from pathlib import Path
 
 from core import gemini
 
-ROOT = Path.home() / "Desktop" / "JarvisProjects"
+ROOT = Path.home() / "Desktop" / "StonicaProjects"
+_LEGACY_ROOT = Path.home() / "Desktop" / "JarvisProjects"
+if not ROOT.exists() and _LEGACY_ROOT.exists():
+    # Installs from before the rename keep their projects under the old folder.
+    ROOT = _LEGACY_ROOT
 SKIP_DIRS = {
     ".git", "node_modules", "__pycache__", ".venv", "venv", "env",
     "dist", "build", ".next", ".pytest_cache", ".mypy_cache", "preview",

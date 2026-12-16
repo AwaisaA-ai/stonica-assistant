@@ -5,7 +5,7 @@ did not turn auto-reply off for) gets an automatic answer. Groups, unknown
 senders, empty/media-only messages and self-messages are never answered.
 
 Replies are short, honest, and never invent facts (no prices, no promises, no
-commitments). The goal is "JARVIS khud baat kar le" for trusted people, not a
+commitments). The goal is "Stonica khud baat kar le" for trusted people, not a
 general chatbot for strangers.
 """
 

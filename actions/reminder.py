@@ -62,7 +62,7 @@ def _script(message: str, when: str) -> Path:
     path.write_text(
         "import ctypes, sys\n"
         f"text = '{safe}'\n"
-        "title = 'JARVIS Reminder'\n"
+        "title = 'Stonica Reminder'\n"
         "try:\n"
         "    ctypes.windll.user32.MessageBoxW(0, text, title, 0x40)\n"
         "except Exception:\n"
@@ -74,7 +74,7 @@ def _script(message: str, when: str) -> Path:
 
 def _schedule_windows(when: datetime, message: str) -> str:
     script = _script(message, when.strftime("%Y-%m-%d %H:%M"))
-    name = f"JARVIS_Reminder_{int(time.time())}"
+    name = f"Stonica_Reminder_{int(time.time())}"
     command = f'"{_pythonw()}" "{script}"'
     date = when.strftime("%m/%d/%Y")
     clock = when.strftime("%H:%M")
@@ -104,7 +104,7 @@ def _fallback_timer(when: datetime, message: str, rid: str) -> None:
             root.after(100, root.destroy)
             from tkinter import messagebox
 
-            messagebox.showinfo("JARVIS Reminder", message)
+            messagebox.showinfo("Stonica Reminder", message)
         except Exception:
             print(f"[Reminder] {message}")
 

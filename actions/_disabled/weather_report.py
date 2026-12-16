@@ -11,7 +11,7 @@ def _log(message: str, player=None) -> None:
     print(f"[Weather] {message}")
     if player is not None:
         with contextlib.suppress(Exception):
-            player.write_log(f"JARVIS: {message}")
+            player.write_log(f"Stonica: {message}")
 
 
 def weather_action(parameters: dict, player=None, session_memory=None) -> str:

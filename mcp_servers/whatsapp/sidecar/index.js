@@ -1,5 +1,5 @@
 /**
- * Read-only WhatsApp Web bridge (sidecar) for JARVIS.
+ * Read-only WhatsApp Web bridge (sidecar) for Stonica.
  *
  *   Phone WhatsApp  <->  WhatsApp Web (your Chrome)  <->  this process
  *                                                          |  HTTP, localhost
@@ -8,14 +8,14 @@
  *
  * There is deliberately no send/reply/delete endpoint exposed to the MCP
  * server (Gemini cannot write to the account). A single POST /send endpoint
- * exists for JARVIS's own `send_message` action so laptops without the
+ * exists for Stonica's own `send_message` action so laptops without the
  * WhatsApp desktop app can send — it is not visible as an MCP tool and is
  * only reachable with the local token.
  *
  * Environment:
- *   JARVIS_MCP_TOKEN    required; every HTTP request must carry it
- *   JARVIS_MCP_WEBHOOK  optional; POST target for QR / status / message events
- *   JARVIS_BASE_DIR     repo root (defaults to ../../..)
+ *   STONICA_MCP_TOKEN    required; every HTTP request must carry it
+ *   STONICA_MCP_WEBHOOK  optional; POST target for QR / status / message events
+ *   STONICA_BASE_DIR     repo root (defaults to ../../..)
  *   WA_SIDECAR_PORT     default 8771
  *   WA_MOCK             1 = fixture data, no Chrome, no phone
  *   WA_CHROME           optional explicit chrome.exe path
@@ -28,9 +28,9 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { URL } = require('url');
 
-const BASE_DIR = path.resolve(process.env.JARVIS_BASE_DIR || path.join(__dirname, '..', '..', '..'));
-const TOKEN = process.env.JARVIS_MCP_TOKEN || '';
-const WEBHOOK = (process.env.JARVIS_MCP_WEBHOOK || '').trim();
+const BASE_DIR = path.resolve(process.env.STONICA_BASE_DIR || path.join(__dirname, '..', '..', '..'));
+const TOKEN = process.env.STONICA_MCP_TOKEN || '';
+const WEBHOOK = (process.env.STONICA_MCP_WEBHOOK || '').trim();
 const PORT = Number(process.env.WA_SIDECAR_PORT || 8771);
 const MOCK = ['1', 'true', 'yes'].includes(String(process.env.WA_MOCK || '').toLowerCase());
 const DATA_DIR = path.join(BASE_DIR, 'config', 'whatsapp_web');
@@ -105,7 +105,7 @@ async function postEvent(payload) {
   try {
     await fetch(WEBHOOK, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Jarvis-Token': TOKEN },
+      headers: { 'Content-Type': 'application/json', 'X-Stonica-Token': TOKEN },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(4000),
     });
@@ -1086,7 +1086,7 @@ function json(res, code, payload) {
 }
 
 function authed(req) {
-  const token = req.headers['x-jarvis-token'] || '';
+  const token = req.headers['x-stonica-token'] || '';
   return Boolean(TOKEN) && token === TOKEN;
 }
 

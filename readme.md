@@ -1,4 +1,4 @@
-# JARVIS
+# Stonica
 
 A local, voice-first personal assistant for the desktop. It listens, talks,
 sees the screen and camera, keeps long-term memory, runs tools on your machine,
@@ -15,7 +15,8 @@ tool explicitly opens.
 
 **Voice & presence**
 - Gemini Live conversation with microphone streaming and spoken replies
-- Push-to-talk hotkey and an optional "Hey Jarvis" wake word
+- Push-to-talk hotkey and an optional wake word (openWakeWord's pretrained
+  "Hey Jarvis" model - the only phrase that ships with the package)
 - Lip-sync driven by the real audio envelope
 - Briefing on launch, quiet hours, and a lock screen on startup
 
@@ -77,7 +78,7 @@ Tesseract for clicking links by visible text.
 
 ## Install
 
-No virtual environment is required — JARVIS runs on the Python already
+No virtual environment is required — Stonica runs on the Python already
 installed on the machine. That keeps the folder portable: nothing inside it
 points at a particular Windows user, drive letter or `.venv` path.
 
@@ -85,13 +86,13 @@ Windows (double-click, or from a terminal):
 
 ```bat
 setup.bat        :: installs the Python + Node dependencies
-run.bat          :: starts JARVIS
+run.bat          :: starts Stonica
 ```
 
 Any OS, from a terminal:
 
 ```bash
-cd JARVIS
+cd stonica-assistant
 python -m pip install -r requirements.txt
 python main.py
 ```
@@ -117,7 +118,7 @@ DPAPI-encrypted per Windows user and will not open under a different account.
 That folder is recreated automatically and a fresh QR is shown; the sidecar
 also detects an unreadable profile and clears it on its own.
 
-If a dependency is missing at runtime, JARVIS says which one and the feature
+If a dependency is missing at runtime, Stonica says which one and the feature
 that needs it stays unavailable — it does not crash the whole app.
 
 ---
@@ -210,7 +211,7 @@ WhatsApp tools.
 
 Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 `list_notes`, `delete_note`, `recall_memory`, `undo`, `screen_process`,
-`close_camera`, `system_status`, `manage_monitor`, `shutdown_jarvis`.
+`close_camera`, `system_status`, `manage_monitor`, `shutdown_stonica`.
 
 ---
 
@@ -242,7 +243,7 @@ keeps the two-step safety boundary.
 
 ## Gmail
 
-JARVIS uses Google's official Gmail API. No password is stored. See
+Stonica uses Google's official Gmail API. No password is stored. See
 `GMAIL_SETUP.md` for the one-time OAuth steps; then save the downloaded client
 file as `config/gmail_credentials.json`.
 
@@ -263,7 +264,7 @@ file as `config/gmail_credentials.json`.
 ## Project layout
 
 ```
-JARVIS/
+Stonica/
 ├─ main.py                 the live session, tools and controller
 ├─ ui.py                   PyQt6 HUD, overlays and palette
 ├─ core/                   audio, Gemini, memory, safety, CRM, MCP, avatar
@@ -284,14 +285,14 @@ JARVIS/
 **No sound / mic not working** — Settings → Audio, pick a different device.
 The first entry is not always the right one.
 
-**The microphone will not open** — JARVIS tries every Windows audio API
+**The microphone will not open** — Stonica tries every Windows audio API
 (MME, DirectSound, WASAPI, WDM-KS), the device's native sample rate and its
 native channel count, and resamples to 16 kHz itself. If every combination
 fails, another app is holding the mic or Windows mic access is blocked: close
 Zoom/Teams/browser calls, check Settings > Privacy & security > Microphone, and
-retry (JARVIS keeps retrying without dropping the session).
+retry (Stonica keeps retrying without dropping the session).
 
-**Live connection drops** — JARVIS retries and falls back through the model
+**Live connection drops** — Stonica retries and falls back through the model
 ladder. If every model is cooling down it uses a one-shot REST reply and says so
 in the log.
 
@@ -306,7 +307,7 @@ push-to-talk hotkey.
 **WhatsApp tools are empty** — the sidecar is not running or not linked. Check
 `config/whatsapp_web/sidecar.log`, scan the QR from `config/whatsapp_web/qr.png`
 if shown, and make sure Node.js is installed. If reads suddenly fail with
-"detached Frame", JARVIS reloads or restarts the sidecar by itself on the next
+"detached Frame", Stonica reloads or restarts the sidecar by itself on the next
 call.
 
 ---

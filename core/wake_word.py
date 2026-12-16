@@ -1,5 +1,5 @@
 """
-Local wake-word detection for JARVIS ("Hey Jarvis").
+Local wake-word detection for Stonica ("Hey Jarvis").
 
 Design goals:
   * ZERO cost when the feature is off — openwakeword is imported only inside
@@ -205,7 +205,7 @@ class WakeWordDetector:
                 score = 0.0
                 if isinstance(scores, dict):
                     for model_name, model_score in scores.items():
-                        if "jarvis" in model_name.lower():
+                        if "stonica" in model_name.lower():
                             score = max(score, float(model_score))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())

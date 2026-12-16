@@ -1,8 +1,8 @@
 """
-Drop-in JARVIS plugin template.
+Drop-in Stonica plugin template.
 
 Copy this file, rename it (no leading underscore), fill in PLUGIN and run().
-No other file needs to change - JARVIS discovers it at startup.
+No other file needs to change - Stonica discovers it at startup.
 """
 
 import contextlib
@@ -29,7 +29,7 @@ PLUGIN = {
 def run(parameters: dict, player=None, session_memory=None) -> str:
     """
     parameters: dict of the args Gemini extracted.
-    player: the JarvisUI instance - use player.write_log(...) to log. May be None.
+    player: the StonicaUI instance - use player.write_log(...) to log. May be None.
     Return a short natural-language string; it is spoken back to the user.
     Never raise: catch your own errors and return a spoken error string.
     """
@@ -40,5 +40,5 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
         return f"Sir, my_plugin failed: {exc}"
     if player:
         with contextlib.suppress(Exception):
-            player.write_log(f"JARVIS: {result_text}")
+            player.write_log(f"Stonica: {result_text}")
     return result_text

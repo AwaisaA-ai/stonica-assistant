@@ -1,4 +1,4 @@
-# ── JARVIS — Python dependencies ─────────────────────────────────────────────
+# ── Stonica — Python dependencies ─────────────────────────────────────────────
 # pip skips any line whose sys_platform marker does not match your OS, so this
 # one file serves Windows, macOS and Linux. Run it with:
 #     pip install -r requirements.txt

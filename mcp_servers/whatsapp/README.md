@@ -1,11 +1,11 @@
 # WhatsApp MCP server (read-only)
 
-This folder is JARVIS's first MCP integration. It answers questions about your
+This folder is Stonica's first MCP integration. It answers questions about your
 own WhatsApp — chats, messages, contacts, search — and pushes a notification
 when a new message arrives. It has **no send/reply/delete capability**.
 
 ```
-JARVIS (core/mcp_manager.py)
+Stonica (core/mcp_manager.py)
       │  MCP over stdio
       ▼
 server.py (FastMCP, this folder)
@@ -27,7 +27,7 @@ python main.py
 
 `PUPPETEER_SKIP_DOWNLOAD=1` is safe/desired — the sidecar uses the Chrome you
 already have (`WA_CHROME` overrides the auto-detected path). On first run the
-QR is written to `config/whatsapp_web/qr.png` and JARVIS opens it.
+QR is written to `config/whatsapp_web/qr.png` and Stonica opens it.
 
 Scan: **WhatsApp → Settings → Linked devices → Link a device**.
 
@@ -53,7 +53,7 @@ Gemini, and hides anything write-looking when the server is `read_only`.
 
 ```powershell
 $env:WA_MOCK='1'
-$env:JARVIS_MCP_TOKEN='testtoken'
+$env:STONICA_MCP_TOKEN='testtoken'
 $env:WA_SIDECAR_PORT='8791'
 node mcp_servers/whatsapp/sidecar/index.js
 ```
@@ -61,22 +61,22 @@ node mcp_servers/whatsapp/sidecar/index.js
 Then hit the local API:
 
 ```powershell
-$h=@{'X-Jarvis-Token'='testtoken'}
+$h=@{'X-Stonica-Token'='testtoken'}
 Invoke-RestMethod 'http://127.0.0.1:8791/health' -Headers $h
 Invoke-RestMethod 'http://127.0.0.1:8791/messages?chat=Ali&limit=5' -Headers $h
 ```
 
 Endpoints: `/health` (no token), `/chats`, `/messages`, `/search`, `/contacts`,
 `/context`, `/last`, `/recent`, `/counts`. Everything except `/health` requires
-`X-Jarvis-Token`.
+`X-Stonica-Token`.
 There is no write endpoint, by design.
 
 ## Notifications
 
-The sidecar POSTs to `JARVIS_MCP_WEBHOOK` (`http://127.0.0.1:<port>/event`) on
+The sidecar POSTs to `STONICA_MCP_WEBHOOK` (`http://127.0.0.1:<port>/event`) on
 `qr`, `status` and `message`. `core/mcp_manager.py` verifies the shared token,
 applies dedupe / mute / group / quiet-hours / rate-limit rules, then calls the
-JARVIS UI: log line + content panel + chime, plus speech only while awake.
+Stonica UI: log line + content panel + chime, plus speech only while awake.
 
 The name shown is the one in your address book (`Awais 2`), not the sender's own
 pushname (`awais13632`). The pushname is only a fallback for unsaved contacts.
@@ -92,7 +92,7 @@ The MCP server never exposes a send tool to the model. The `send_message` action
   (`127.0.0.1` only). It reuses the same fuzzy chat resolution, refuses weak
   matches (`409`) and unknown chats (`404`), and logs every send.
 
-Force the route with `JARVIS_WA_SEND=desktop` or `JARVIS_WA_SEND=bridge`.
+Force the route with `STONICA_WA_SEND=desktop` or `STONICA_WA_SEND=bridge`.
 
 ## Privacy / safety
 

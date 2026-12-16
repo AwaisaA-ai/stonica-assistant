@@ -212,7 +212,7 @@ def send_message(
     return _confirm.request(
         "send_message",
         f"Message {receiver} on {platform_name.title()}?",
-        f"JARVIS is about to send this to {receiver} ({platform_name.title()}):\n\n{text}",
+        f"Stonica is about to send this to {receiver} ({platform_name.title()}):\n\n{text}",
         run,
     )
 

@@ -1,5 +1,5 @@
 """
-Start JARVIS with the operating system.
+Start Stonica with the operating system.
 
 Windows: a value under HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run.
 macOS: a LaunchAgent plist. Linux: a .desktop file in ~/.config/autostart.
@@ -45,27 +45,27 @@ def enable() -> bool:
                 0,
                 winreg.KEY_SET_VALUE,
             )
-            winreg.SetValueEx(key, "JARVIS", 0, winreg.REG_SZ, _command())
+            winreg.SetValueEx(key, "Stonica", 0, winreg.REG_SZ, _command())
             winreg.CloseKey(key)
         elif system == "Darwin":
-            launch = Path.home() / "Library" / "LaunchAgents" / "com.jarvis.assistant.plist"
+            launch = Path.home() / "Library" / "LaunchAgents" / "com.stonica.assistant.plist"
             launch.parent.mkdir(parents=True, exist_ok=True)
             launch.write_text(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
                 "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                 "<plist version=\"1.0\"><dict>"
-                "<key>Label</key><string>com.jarvis.assistant</string>"
+                "<key>Label</key><string>com.stonica.assistant</string>"
                 "<key>ProgramArguments</key><array>"
                 f"<string>{sys.executable}</string><string>{_MAIN}</string>"
                 "</array><key>RunAtLoad</key><true/></dict></plist>\n",
                 encoding="utf-8",
             )
         else:
-            autostart = Path.home() / ".config" / "autostart" / "jarvis.desktop"
+            autostart = Path.home() / ".config" / "autostart" / "stonica.desktop"
             autostart.parent.mkdir(parents=True, exist_ok=True)
             autostart.write_text(
-                "[Desktop Entry]\nType=Application\nName=JARVIS\n"
+                "[Desktop Entry]\nType=Application\nName=Stonica\n"
                 f"Exec={_command()}\nX-GNOME-Autostart-enabled=true\n",
                 encoding="utf-8",
             )
@@ -89,16 +89,16 @@ def disable() -> bool:
                 winreg.KEY_SET_VALUE,
             )
             try:
-                winreg.DeleteValue(key, "JARVIS")
+                winreg.DeleteValue(key, "Stonica")
             except FileNotFoundError:
                 pass
             winreg.CloseKey(key)
         elif system == "Darwin":
-            (Path.home() / "Library" / "LaunchAgents" / "com.jarvis.assistant.plist").unlink(
+            (Path.home() / "Library" / "LaunchAgents" / "com.stonica.assistant.plist").unlink(
                 missing_ok=True
             )
         else:
-            (Path.home() / ".config" / "autostart" / "jarvis.desktop").unlink(missing_ok=True)
+            (Path.home() / ".config" / "autostart" / "stonica.desktop").unlink(missing_ok=True)
         cfg.save_autostart_enabled(False)
         return True
     except Exception as exc:

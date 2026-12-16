@@ -1,5 +1,5 @@
 """
-Topics JARVIS keeps an eye on in the background.
+Topics Stonica keeps an eye on in the background.
 
 The topic list lives in data/monitor_topics.json. `check` runs a grounded search
 per topic and reports only what is new enough to mention.

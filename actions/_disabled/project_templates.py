@@ -192,7 +192,7 @@ def test_item_crud():
 </main>
 
 <footer class="site-footer">
-<p>&copy; {name}. Built with JARVIS.</p>
+<p>&copy; {name}. Built with Stonica.</p>
 </footer>
 
 <script src="assets/js/main.js"></script>

@@ -1,23 +1,23 @@
 """
-Read-only WhatsApp MCP server for JARVIS.
+Read-only WhatsApp MCP server for Stonica.
 
 Why this file exists
 --------------------
 Gemini Live can call tools, but it cannot talk to WhatsApp. This is the thin
 MCP server in between: it exposes *reading* (chats, messages, contacts,
 search) and nothing else. There is no send/reply/delete tool here at all, so
-even a prompt-injected message cannot make JARVIS write to the account.
+even a prompt-injected message cannot make Stonica write to the account.
 Sending is only reachable via the sidecar's /send endpoint, used by the
 `send_message` action on machines without WhatsApp desktop; the MCP surface
 stays read-only.
 
 The actual WhatsApp connection lives in a Node sidecar (./sidecar/index.js,
 whatsapp-web.js + your existing Chrome). That split matters: a browser crash
-kills the sidecar, not JARVIS, and the MCP server is restartable on its own.
+kills the sidecar, not Stonica, and the MCP server is restartable on its own.
 
 Protocol
 --------
-JARVIS (MCP stdio client)  <->  this file  <->  http://127.0.0.1:8771  <->  Node
+Stonica (MCP stdio client)  <->  this file  <->  http://127.0.0.1:8771  <->  Node
 
 The sidecar is started automatically the first time a tool is called. Its
 local HTTP API is protected by the same random token as the MCP webhook, and
@@ -25,9 +25,9 @@ bound to 127.0.0.1 only.
 
 Environment (supplied by core/mcp_manager.py)
 ---------------------------------------------
-JARVIS_BASE_DIR      repository root
-JARVIS_MCP_WEBHOOK   http://127.0.0.1:<port>/event  (optional; for QR/status)
-JARVIS_MCP_TOKEN     shared secret
+STONICA_BASE_DIR      repository root
+STONICA_MCP_WEBHOOK   http://127.0.0.1:<port>/event  (optional; for QR/status)
+STONICA_MCP_TOKEN     shared secret
 WA_MOCK              1 = serve fixture data, no phone, no Chrome
 WA_SIDECAR_PORT      default 8771
 """
@@ -48,10 +48,10 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-BASE_DIR = Path(os.environ.get("JARVIS_BASE_DIR") or Path(__file__).resolve().parents[2])
+BASE_DIR = Path(os.environ.get("STONICA_BASE_DIR") or Path(__file__).resolve().parents[2])
 SIDECAR_DIR = Path(__file__).resolve().parent / "sidecar"
-WEBHOOK = os.environ.get("JARVIS_MCP_WEBHOOK", "").strip()
-TOKEN = os.environ.get("JARVIS_MCP_TOKEN", "").strip()
+WEBHOOK = os.environ.get("STONICA_MCP_WEBHOOK", "").strip()
+TOKEN = os.environ.get("STONICA_MCP_TOKEN", "").strip()
 MOCK = os.environ.get("WA_MOCK", "").strip() in ("1", "true", "yes")
 PORT = int(os.environ.get("WA_SIDECAR_PORT") or 8771)
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -75,7 +75,7 @@ _log_file = None
 
 
 def _token() -> str:
-    """Shared secret: env first, then the webhook token in the JARVIS config."""
+    """Shared secret: env first, then the webhook token in the Stonica config."""
     if TOKEN:
         return TOKEN
     try:
@@ -89,7 +89,7 @@ def _call(path: str, params: dict | None = None, timeout: float = 60.0) -> dict:
     url = BASE_URL + path
     if params:
         url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v not in (None, "")})
-    req = urllib.request.Request(url, headers={"X-Jarvis-Token": _token()})
+    req = urllib.request.Request(url, headers={"X-Stonica-Token": _token()})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -158,9 +158,9 @@ def _ensure_sidecar(timeout: float = 45.0) -> str:
         else:
             env = os.environ.copy()
             env.update({
-                "JARVIS_BASE_DIR": str(BASE_DIR),
-                "JARVIS_MCP_WEBHOOK": WEBHOOK,
-                "JARVIS_MCP_TOKEN": _token(),
+                "STONICA_BASE_DIR": str(BASE_DIR),
+                "STONICA_MCP_WEBHOOK": WEBHOOK,
+                "STONICA_MCP_TOKEN": _token(),
                 "WA_SIDECAR_PORT": str(PORT),
                 "WA_MOCK": "1" if MOCK else "0",
                 "PYTHONUNBUFFERED": "1",
@@ -288,7 +288,7 @@ def _ready() -> str:
         return f"WhatsApp bridge is unreachable: {exc}"
     status = str(state.get("state") or "")
     if status in ("starting", "loading"):
-        # The first question after JARVIS boots lands here: WhatsApp Web is
+        # The first question after Stonica boots lands here: WhatsApp Web is
         # still restoring the saved session (~20-30s). Wait for it instead of
         # saying "not linked yet" while it is actually opening.
         deadline = time.monotonic() + 45.0

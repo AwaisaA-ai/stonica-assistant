@@ -1,7 +1,7 @@
 """Trusted contacts — message someone without a HUD confirmation each time.
 
 The list is unlocked with ONE confirmation password. The user says "ye mera
-dost hai, bar bar confirmation na lo", JARVIS asks for the password, and only
+dost hai, bar bar confirmation na lo", Stonica asks for the password, and only
 the right password marks that contact as trusted. A wrong or missing password
 changes nothing, so every send keeps asking for confirmation.
 
@@ -150,9 +150,9 @@ def trusted_contact(parameters: dict, player=None, session_memory=None) -> str:
             return (
                 f"{receiver} ke liye auto-reply {'ON' if want else 'OFF'} kar diya. "
                 + (
-                    "Ab iske aane wale WhatsApp messages ka jawab JARVIS khud dega."
+                    "Ab iske aane wale WhatsApp messages ka jawab Stonica khud dega."
                     if want
-                    else "Ab iske messages par JARVIS khud reply nahi karega (sirf announce karega)."
+                    else "Ab iske messages par Stonica khud reply nahi karega (sirf announce karega)."
                 )
             )
         # Global toggle / status.
@@ -182,7 +182,7 @@ TOOL = {
         "If NO password is set yet, the same trust call sets that password for the first "
         "time AND trusts the contact (one step) — so ask the user to choose a password. "
         "If a password is already set, verify with it. Wrong/missing password changes nothing. "
-        "Trusted contacts get AUTO-REPLY by default (JARVIS auto-replies to their incoming "
+        "Trusted contacts get AUTO-REPLY by default (Stonica auto-replies to their incoming "
         "WhatsApp messages). action=autoreply: global on/off with `enabled` (no receiver) or "
         "per-contact on/off when `receiver` is given. list shows contacts + auto-reply state. "
         "untrust revokes a contact. NEVER invent/reuse/read back a password."

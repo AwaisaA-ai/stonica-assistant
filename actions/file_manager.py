@@ -329,7 +329,7 @@ def file_manager(parameters: dict, player=None, session_memory=None) -> str:
                 return _confirm.request(
                     "file_delete",
                     f"{'Permanently delete' if permanent else 'Delete'} {target.name}?",
-                    f"JARVIS is about to remove this:\n{target}\n\n"
+                    f"Stonica is about to remove this:\n{target}\n\n"
                     "Permanent deletion cannot be undone.",
                     lambda: _delete(target, permanent),
                 )
