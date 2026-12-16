@@ -1,0 +1,10 @@
+{
+  "name": "Stonica",
+  "description": "Voice-first personal assistant HUD with live reactor/hologram canvas, memory, notes, CRM, file reader, and Gemini tools.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

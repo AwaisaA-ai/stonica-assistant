@@ -1,0 +1,144 @@
+@font-face {
+  font-family: "Orbitron";
+  src: url("/assets/fonts/Orbitron.ttf") format("truetype");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/fonts/JetBrainsMono.ttf") format("truetype");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Kaushan Script";
+  src: url("/assets/fonts/KaushanScript-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+:root {
+  --bg: #070503;
+  --panel: #120d07;
+  --panel2: #181109;
+  --border: #362714;
+  --border-b: #5c4220;
+  --border-a: #453117;
+  --pri: #e5b654;
+  --pri-dim: #7a5d1d;
+  --pri-gho: #221a0b;
+  --acc: #d4642a;
+  --acc2: #f5dfa0;
+  --green: #62d695;
+  --green-d: #2e9458;
+  --red: #e65a4e;
+  --text: #f0e4c2;
+  --text-dim: #8d7b52;
+  --text-med: #c7b478;
+  --white: #faf2da;
+  --dark: #0c0803;
+  --bar-bg: #150f05;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-b);
+  border-radius: 4px;
+}
+
+/* Command input marching dotted border */
+.stonica-cmd-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  border-radius: 4px;
+  border: 1px solid var(--border-b);
+  background: var(--panel);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.stonica-cmd-wrap:hover {
+  border-style: dashed;
+  border-color: var(--pri-dim);
+}
+
+.stonica-cmd-wrap:focus-within {
+  border-style: dashed;
+  border-color: var(--pri);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--pri) 22%, transparent);
+}
+
+.stonica-cmd-input {
+  width: 100%;
+  background: transparent;
+  color: var(--text);
+  border: none;
+  outline: none;
+  padding: 10px 12px;
+  font-size: 12px;
+  user-select: text;
+}
+
+.stonica-cmd-input::placeholder {
+  color: var(--text-dim);
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    transform: scale(0.86);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+.pulse-dot {
+  animation: pulseGlow 2.4s ease-in-out infinite;
+}
+
+@keyframes dashMarch {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+.dash-march {
+  animation: dashMarch 0.65s linear infinite;
+}
