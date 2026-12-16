@@ -1186,6 +1186,18 @@ class CustomizeOverlay(_Overlay):
         )
         form.addWidget(self.voice)
 
+        rel_lbl = QLabel("RELATIONSHIP MODE (FEMALE VOICE)")
+        rel_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
+        form.addWidget(rel_lbl)
+        self.relationship = QComboBox()
+        for key, label in cfg.RELATIONSHIP_MODES.items():
+            self.relationship.addItem(label, key)
+        self.relationship.setCurrentIndex(
+            max(0, self.relationship.findData(cfg.get_relationship_mode()))
+        )
+        self.relationship.setStyleSheet(self.voice.styleSheet())
+        form.addWidget(self.relationship)
+
         style_lbl = QLabel("VOICE STYLE (SLOW / SOFT / ROMANTIC)")
         style_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
         form.addWidget(style_lbl)
@@ -1295,10 +1307,12 @@ class CustomizeOverlay(_Overlay):
         previous_voice = cfg.get_voice()
         previous_style = cfg.get_voice_style()
         previous_tempo = cfg.get_voice_tempo()
+        previous_relationship = cfg.get_relationship_mode()
         cfg.save_assistant_config(cfg.get_assistant_name(), self.user_input.text())
         cfg.save_groq_key(self.groq_input.text())
         cfg.save_gateway_config(self.gateway_url.text(), self.gateway_token.text())
         cfg.save_voice(self.voice.currentData() or self.voice.currentText())
+        cfg.save_relationship_mode(self.relationship.currentData())
         cfg.save_voice_style(self.voice_style.currentText())
         cfg.save_voice_tempo(self.voice_tempo.currentData())
         cfg.save_tts_engine(self.tts_engine.currentText())
@@ -1317,6 +1331,7 @@ class CustomizeOverlay(_Overlay):
             previous_voice != (self.voice.currentData() or self.voice.currentText())
             or previous_style != self.voice_style.currentText()
             or previous_tempo != cfg.get_voice_tempo()
+            or previous_relationship != cfg.get_relationship_mode()
         ):
             notify = getattr(self.ui, "on_voice_change", None)
             if callable(notify):

@@ -37,10 +37,12 @@ async def _build_expressive_speaker():
     if not gemini_key:
         raise RuntimeError("Gemini API key not configured")
 
-    # Build TTS lanes (primary key, optional backup)
+    # 3.8 TTS is the only family that accepts speech_metadata.style, which is
+    # what makes the female voice actually sound warm instead of just saying
+    # warm words. The lite model is the fallback and supports it too.
     lanes = SpeechLanes(
         keys=[("key", gemini_key), ("backup", gemini_key)],
-        models=["gemini-2.5-flash-preview-tts"],
+        models=["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"],
     )
     key_speech = KeySpeech(lanes=lanes, voice=voice)
 

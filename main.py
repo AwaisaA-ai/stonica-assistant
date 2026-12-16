@@ -136,6 +136,7 @@ from memory.config_manager import (
     get_user_name,
     get_voice,
     get_emotion_instruction,
+    get_companion_instruction,
     get_voice_style_instruction,
     get_voice_tempo,
     get_wake_word_enabled,
@@ -1150,6 +1151,13 @@ class StonicaLive:
                 "There is no mood setting and no tool for it: this happens on its "
                 "own, every turn. It lives in the voice, not in extra words, and "
                 "never changes the language rules or the short answers.\n\n"
+            )
+
+        companion = get_companion_instruction()
+        if companion:
+            parts.append(
+                "[COMPANION PERSONA - FEMALE VOICE]\n"
+                f"{companion}\n\n"
             )
 
         cfg = {

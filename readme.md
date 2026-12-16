@@ -15,6 +15,10 @@ tool explicitly opens.
 
 **Voice & presence**
 - Gemini Live conversation with microphone streaming and spoken replies
+- Two voices: **Kore** (female, warm companion persona with automatic emotion and
+  mood mirroring) and **Puck** (male, plain)
+- Female voice has a Close Friend / Girlfriend relationship mode, mirrors your
+  language (Roman Urdu/Hinglish/English) and switches mood with yours
 - Push-to-talk hotkey and an optional wake word (openWakeWord's pretrained
   "Hey Jarvis" model - the only phrase that ships with the package)
 - Lip-sync driven by the real audio envelope
@@ -146,7 +150,7 @@ All settings live in `config/`:
 
 | File | Contents |
 | --- | --- |
-| `api_keys.json` | Gemini key, assistant name, voice, theme, devices, tuning |
+| `api_keys.json` | Gemini key, assistant name, voice, relationship mode, theme, devices, tuning |
 | `mcp_servers.json` | MCP server entries and tokens |
 | `gmail_credentials.json` | Google OAuth client (you provide) |
 | `gmail_token.json` | Refreshed Gmail token (created automatically) |
