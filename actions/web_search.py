@@ -1,7 +1,16 @@
 """
-Grounded web search through Gemini's Google Search tool.
+Web search for the assistant.
 
-The Live model cannot carry grounding metadata, so this runs on the REST ladder.
+Two backends, tried in order:
+
+  1. Gemini grounding (the Google Search tool) - the best answers, but the free
+     tier frequently has no grounding quota at all, and then every call comes
+     back as 429 RESOURCE_EXHAUSTED.
+  2. DuckDuckGo (`ddgs`) - needs no key and has no quota. The live results are
+     handed to a plain Gemini turn to be written up; if even that fails the raw
+     results are returned, so the user still gets real links instead of a
+     browser tab.
+
 `mode` changes the prompt rather than the plumbing: news asks for the last 24
 hours, price asks for a number with a source, compare builds a table.
 """
@@ -9,10 +18,15 @@ hours, price asks for a number with a source, compare builds a table.
 from __future__ import annotations
 
 import contextlib
+import time
 import webbrowser
 from urllib.parse import quote_plus
 
 from core import gemini
+
+MAX_RESULTS = 8
+_GROUNDING_PARK_SECONDS = 600.0
+_grounding_parked_until = 0.0
 
 
 def _config():
@@ -32,7 +46,7 @@ def _config():
 def _prompt(query: str, mode: str, items: list, aspect: str) -> str:
     mode = (mode or "search").lower()
     if mode == "news":
-        return f"Latest news about: {query}. Only items from the last 24 hours, with dates."
+        return f"Latest news about: {query}. Newest first, each item with its date."
     if mode == "research":
         return f"Research this thoroughly and give a structured answer with sources: {query}"
     if mode == "price":
@@ -46,6 +60,118 @@ def _prompt(query: str, mode: str, items: list, aspect: str) -> str:
     return f"Search the web and answer: {query}"
 
 
+def _grounded(prompt: str) -> str:
+    """Backend 1: Google grounding through the REST ladder.
+
+    Grounding quota is refused outright on many plans, so one failure parks the
+    backend for ten minutes and searches go straight to DuckDuckGo - still one
+    tool call, just faster.
+    """
+    global _grounding_parked_until
+    if time.monotonic() < _grounding_parked_until:
+        return ""
+    answer = ""
+    with contextlib.suppress(Exception):
+        answer = gemini.text(
+            prompt,
+            tier=gemini.SEARCH,
+            config=_config(),
+            timeout_ms=20_000,
+            default="",
+        )
+    if not answer:
+        _grounding_parked_until = time.monotonic() + _GROUNDING_PARK_SECONDS
+    return answer
+
+
+def _ddg_rows(query: str, mode: str) -> list[dict]:
+    """Backend 2: live DuckDuckGo results, no key and no quota."""
+    try:
+        from ddgs import DDGS
+    except Exception as exc:
+        print(f"[WebSearch] ddgs is not installed: {exc}")
+        return []
+
+    def run(kind: str) -> list[dict]:
+        rows: list[dict] = []
+        with contextlib.suppress(Exception):
+            with DDGS(timeout=15) as ddgs:
+                if kind == "news":
+                    rows = list(ddgs.news(query, max_results=MAX_RESULTS) or [])
+                else:
+                    rows = list(ddgs.text(query, max_results=MAX_RESULTS) or [])
+        return rows
+
+    rows = run("news" if mode == "news" else "text")
+    if not rows:
+        # The other endpoint often covers what the first one misses.
+        rows = run("text" if mode == "news" else "news")
+    return rows
+
+
+def _field(row: dict, *names: str) -> str:
+    for name in names:
+        value = str(row.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _sources_block(rows: list[dict]) -> str:
+    lines = []
+    for index, row in enumerate(rows, 1):
+        title = _field(row, "title")
+        url = _field(row, "url", "href")
+        date = _field(row, "date")[:10]
+        body = _field(row, "body", "snippet")
+        head = f"[{index}] {title}"
+        if date:
+            head += f" ({date})"
+        lines.append(f"{head}\n{url}\n{body}")
+    return "\n\n".join(lines)
+
+
+def _write_up(query: str, mode: str, items: list, aspect: str, rows: list[dict]) -> str:
+    """Turn raw results into an answer with a plain (un-grounded) model call."""
+    from google.genai import types
+
+    instruction = _prompt(query, mode, items, aspect)
+    config = types.GenerateContentConfig(
+        system_instruction=(
+            "Answer only from the numbered search results you are given. Cite the "
+            "numbers you used, like [1]. Never invent a name, date, number or "
+            "price that is not in the results; if they do not answer the "
+            "question, say so plainly. Prefer the most recent dated items. Keep it "
+            "short: a few lines or bullets unless the question asks for detail. "
+            "Write in Latin script only."
+        )
+    )
+    answer = ""
+    with contextlib.suppress(Exception):
+        answer = gemini.text(
+            f"{instruction}\n\nSearch results:\n\n{_sources_block(rows)}",
+            tier=gemini.TEXT,
+            config=config,
+            timeout_ms=30_000,
+            default="",
+        )
+    return answer
+
+
+def _raw_answer(query: str, rows: list[dict]) -> str:
+    """Last resort: show the sources themselves, still useful."""
+    lines = [f"Search results for '{query}':"]
+    for index, row in enumerate(rows[:5], 1):
+        title = _field(row, "title")
+        url = _field(row, "url", "href")
+        date = _field(row, "date")[:10]
+        head = f"{index}. {title}"
+        if date:
+            head += f" ({date})"
+        lines.append(f"{head}\n   {url}")
+    return "\n".join(lines)
+
+
 def web_search(parameters: dict, player=None, session_memory=None) -> str:
     query = str(parameters.get("query") or "").strip()
     if not query:
@@ -54,19 +180,15 @@ def web_search(parameters: dict, player=None, session_memory=None) -> str:
     items = parameters.get("items") or []
     aspect = str(parameters.get("aspect") or "").strip()
 
-    prompt = _prompt(query, mode, items, aspect)
-    answer = ""
-    with contextlib.suppress(Exception):
-        answer = gemini.text(
-            prompt,
-            tier=gemini.SEARCH,
-            config=_config(),
-            timeout_ms=45_000,
-            default="",
-        )
+    answer = _grounded(_prompt(query, mode, items, aspect))
 
     if not answer:
-        # Grounding is unavailable; still open the search so the user is not stuck.
+        rows = _ddg_rows(query, mode)
+        if rows:
+            answer = _write_up(query, mode, items, aspect, rows) or _raw_answer(query, rows)
+
+    if not answer:
+        # Both backends are down; still open the search so the user is not stuck.
         url = f"https://www.google.com/search?q={quote_plus(query)}"
         with contextlib.suppress(Exception):
             webbrowser.open(url)
@@ -87,9 +209,9 @@ def web_search(parameters: dict, player=None, session_memory=None) -> str:
 TOOL = {
     "name": "web_search",
     "description": (
-        "Searches the web with Google grounding. Use for any question about "
-        "current facts, news, prices, people, products or comparisons. Modes: "
-        "search, news, research, price, compare."
+        "Searches the web for current facts, news, prices, people, products or "
+        "comparisons. Returns a written answer with sources. Modes: search, "
+        "news, research, price, compare."
     ),
     "parameters": {
         "type": "OBJECT",

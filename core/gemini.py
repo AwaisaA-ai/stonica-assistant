@@ -41,11 +41,15 @@ SEARCH = "search"
 TEXT = "text"
 LIVE = "live"
 
+# Pinned model names retire without warning - a retired one answers 404 "no
+# longer available to new users". When a tier starts failing, list the models
+# the key can actually use and update the names here; every ladder ends on a
+# lite model so one busy model is never fatal.
 _LADDERS = {
-    FAST: (LIVE, "gemini-2.5-flash-lite", "gemini-2.5-flash"),
-    SMART: (LIVE, "gemini-2.5-flash", "gemini-2.5-flash-lite"),
-    SEARCH: ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite"),
-    TEXT: ("gemini-2.5-flash", "gemini-2.5-flash-lite"),
+    FAST: (LIVE, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+    SMART: (LIVE, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
+    SEARCH: ("gemini-3.5-flash-lite", "gemini-3.8-flash"),
+    TEXT: ("gemini-3.5-flash-lite", "gemini-3.7-flash", "gemini-3.8-flash"),
 }
 
 _LIVE_FALLBACK = "models/gemini-3.1-flash-live-preview"
@@ -271,8 +275,15 @@ def call(
             message = str(exc)
             _LAST_ERRORS.append(f"{model_name}: {type(exc).__name__}: {message[:160]}")
             if "429" in message or "RESOURCE_EXHAUSTED" in message:
-                _cool(model_name)
-                print(f"[Gemini] {model_name}: out of quota — cooling down")
+                if getattr(config, "tools", None):
+                    # Grounding quota is separate from the model's own quota and
+                    # is usually simply not on the plan. Parking the model here
+                    # would break every plain text call for the next five
+                    # minutes, so leave it alone.
+                    print(f"[Gemini] {model_name}: grounding quota refused (model not cooled)")
+                else:
+                    _cool(model_name)
+                    print(f"[Gemini] {model_name}: out of quota — cooling down")
             else:
                 print(f"[Gemini] {model_name}: {type(exc).__name__}: {message[:140]}")
     return None
