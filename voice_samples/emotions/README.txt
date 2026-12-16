@@ -18,12 +18,9 @@ Purani voice (Leda) ke samples bhi mojood hain:
   Leda_excited_final.wav     7.2s
 (_final = tempo 0.9 laga hua, bilkul app jaisa. Bina _final wali raw hain.)
 
-Emotion kaise badlein
-- Bol kar: "sad ho jao", "romantic mood me baat karo", "playful ho jao",
-  "calm ho jao", "normal ho jao"
-  -> set_emotion tool chalta hai, jawab ke baad session naye tone me reconnect.
-- UI se: Settings -> Customise -> EMOTION (auto / loving / playful / calm / sad / excited)
-- Config se: config/api_keys.json -> "voice_emotion": "auto"
-
-auto = user ke mood ko mirror karta hai (default).
-Emotion sirf lehje ka hai - jawab wahi chhote, zaban wahi (Roman Urdu + English).
+Emotion
+- Ab emotion koi setting nahi hai: female voice (Kore) khud ba khud user ke
+  mood ko mirror karti hai, har turn, bina tool ke.
+- Male voice (Puck) plain rehti hai - us par emotion apply nahi hota.
+- Settings -> Customise me sirf VOICE (FEMALE / MALE) chunta hai.
+- Purane "voice_emotion" / set_emotion ka koi asar nahi (ignore hota hai).

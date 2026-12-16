@@ -407,26 +407,6 @@ TOOL_DECLARATIONS = [
         },
     },
     {
-        "name": "set_emotion",
-        "description": (
-            "Change the emotional tone of your own voice. Call it ONLY when the "
-            "user explicitly asks you to change your mood or tone ('sad ho jao', "
-            "'romantic mood me baat karo', 'normal ho jao'). Never call it on "
-            "your own initiative and never twice for the same request."
-        ),
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "emotion": {
-                    "type": "STRING",
-                    "enum": ["auto", "loving", "playful", "calm", "sad", "excited"],
-                    "description": "auto, loving, playful, calm, sad or excited",
-                }
-            },
-            "required": ["emotion"],
-        },
-    },
-    {
         "name": "delete_note",
         "description": "Delete a saved note by id or title.",
         "parameters": {
@@ -1165,20 +1145,12 @@ class StonicaLive:
         emotion = get_emotion_instruction()
         if emotion:
             parts.append(
-                "[EMOTION]\n"
+                "[EMOTION - AUTOMATIC]\n"
                 f"{emotion}\n"
-                "Emotion lives in the voice, not in extra words: keep the same "
-                "language rules and the same short answers.\n\n"
+                "There is no mood setting and no tool for it: this happens on its "
+                "own, every turn. It lives in the voice, not in extra words, and "
+                "never changes the language rules or the short answers.\n\n"
             )
-        parts.append(
-            "[VOICE MOOD TOOL]\n"
-            "Call set_emotion ONLY when the user directly asks you to change "
-            "your own mood or tone - 'sad ho jao', 'romantic mood me baat "
-            "karo', 'playful ho jao', 'normal ho jao'. Never call it on your "
-            "own initiative, and never call it twice for the same request. The "
-            "mood changes your tone only: same short answers, same language "
-            "rules.\n\n"
-        )
 
         cfg = {
             "response_modalities": ["AUDIO"],
@@ -1372,37 +1344,6 @@ class StonicaLive:
                 else:
                     topics = list_topics()
                     result = "Monitoring: " + ", ".join(topics) if topics else "No topics are monitored."
-
-            elif name == "set_emotion":
-                from memory.config_manager import (
-                    EMOTION_PRESETS,
-                    get_emotion,
-                    is_emotion_name,
-                    normalize_emotion,
-                    save_emotion,
-                )
-
-                raw = str(args.get("emotion", "")).strip().lower()
-                emotion = normalize_emotion(raw)
-                if not is_emotion_name(raw):
-                    result = "Pick one of: " + ", ".join(EMOTION_PRESETS) + "."
-                elif emotion == get_emotion():
-                    # Model sometimes repeats the same call; do not turn that
-                    # into a second mood announcement.
-                    result = f"Already speaking in the {emotion} tone. Keep going."
-                else:
-                    save_emotion(emotion)
-                    result = (
-                        f"Voice emotion is now {emotion}. Switch to that tone "
-                        "immediately, for the rest of this conversation, and keep "
-                        "it until the user asks for another mood. Only the tone "
-                        "changes: same short answers, same language."
-                    )
-                    # No reconnect here on purpose. Dropping the Live session in
-                    # the middle of a conversation cut the answer off after a
-                    # couple of seconds, which is exactly what the user saw. The
-                    # tone now follows this tool result, and the saved setting
-                    # seeds the next session anyway.
 
             elif name == "shutdown_stonica":
                 self._shutting_down = True

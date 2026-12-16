@@ -128,8 +128,25 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 
 # ── Assistant voice ─────────────────────────────────────────────────────────
 
-AVAILABLE_VOICES = ["Charon", "Puck", "Kore", "Fenrir", "Aoede", "Zephyr", "Leda", "Orus"]
+AVAILABLE_VOICES = ["Kore", "Puck"]
 DEFAULT_VOICE = "Kore"
+
+# Two voices only: one female, one male. The rest of the Live API's prebuilt
+# set was clutter in the settings panel, so it is not offered any more.
+FEMALE_VOICE = "Kore"
+MALE_VOICE = "Puck"
+VOICE_LABELS = {
+    FEMALE_VOICE: "FEMALE VOICE - KORE",
+    MALE_VOICE: "MALE VOICE - PUCK",
+}
+
+
+def voice_label(name: str) -> str:
+    return VOICE_LABELS.get(name, str(name).upper())
+
+
+def is_female_voice(name: str | None = None) -> bool:
+    return (name or get_voice()) == FEMALE_VOICE
 
 # Delivery presets. The Live API has no rate/pitch parameter, so the voice is
 # steered with instructions in the system prompt - this is the only lever that
@@ -160,91 +177,41 @@ VOICE_STYLES = {
 }
 DEFAULT_VOICE_STYLE = "default"
 
-# Emotional colour, layered on top of the delivery style. "auto" lets the model
-# mirror the user's mood; the rest pin a tone for the whole conversation.
-EMOTION_PRESETS = {
-    "auto": (
-        "Match the user's emotional temperature. Mirror their mood with warmth: "
-        "gentle when they sound low, light and playful when they joke, steady and "
-        "clear when it is serious. Small emotional shifts are good; never fake it."
-    ),
-    "loving": (
-        "Sound loving and tender, like someone who genuinely cares about the "
-        "person in front of them. Warm, affectionate, close; a soft smile in the "
-        "voice. Never formal, never flat."
-    ),
-    "playful": (
-        "Sound playful and teasing: a light smile in the voice, little laughs, "
-        "quick warm energy. Flirty but respectful, never silly or loud."
-    ),
-    "calm": (
-        "Sound calm and reassuring: steady, low, unhurried. Comforting rather "
-        "than cheerful. Let the pauses do the work."
-    ),
-    "sad": (
-        "Sound subdued and gentle, a little quiet and slower, sympathetic and "
-        "soft. Not depressed, just tender; never cheerful in a sad moment."
-    ),
-    "excited": (
-        "Sound genuinely excited and delighted: brighter tone, a little more "
-        "energy and sparkle, like good news just landed. Keep it warm, not shouty."
-    ),
-}
-DEFAULT_EMOTION = "auto"
-
-# The model does not always answer with our exact word ("sadness" instead of
-# "sad", "romantic" instead of "loving"), so any near-synonym is folded onto a
-# real preset instead of being rejected.
-_EMOTION_ALIASES = {
-    "auto": "auto",
-    "normal": "auto",
-    "default": "auto",
-    "neutral": "auto",
-    "none": "auto",
-    "loving": "loving",
-    "love": "loving",
-    "romantic": "loving",
-    "romance": "loving",
-    "affectionate": "loving",
-    "tender": "loving",
-    "warm": "loving",
-    "playful": "playful",
-    "fun": "playful",
-    "flirty": "playful",
-    "teasing": "playful",
-    "happy": "playful",
-    "calm": "calm",
-    "relaxed": "calm",
-    "peaceful": "calm",
-    "gentle": "calm",
-    "soothing": "calm",
-    "sad": "sad",
-    "sadness": "sad",
-    "down": "sad",
-    "low": "sad",
-    "melancholy": "sad",
-    "sympathetic": "sad",
-    "excited": "excited",
-    "exciting": "excited",
-    "excitement": "excited",
-    "joyful": "excited",
-    "energetic": "excited",
-    "cheerful": "excited",
-}
+# Emotion is not a setting any more. The female voice gets it automatically,
+# straight from the conversation, and the male voice stays plain. There is no
+# preset to pick and no tool to call.
+AUTO_EMOTION_INSTRUCTION = (
+    "Let feeling ride in the voice by itself, never in extra words. Mirror the "
+    "user's emotional temperature: gentle and soft when they sound low, light "
+    "and playful when they joke, warm and close in quiet moments, steady and "
+    "clear when it is serious. Small shifts should happen on their own, even "
+    "mid-sentence - a smile in the tone, a softer ending, a slower line. Never "
+    "announce a mood, never fake one, and never change what you say for it: "
+    "same short answers, same language rules."
+)
 
 
-def normalize_emotion(value: str) -> str:
-    """Map whatever the model/UI sent onto a real preset name."""
-    v = str(value or "").strip().lower().replace(" ", "_")
-    if v in EMOTION_PRESETS:
-        return v
-    return _EMOTION_ALIASES.get(v, DEFAULT_EMOTION)
+def get_emotion_instruction() -> str:
+    """Automatic emotional delivery - female voice only, "" for the male voice."""
+    return AUTO_EMOTION_INSTRUCTION if is_female_voice() else ""
+
+
+def get_emotion() -> str:
+    """Kept for older callers: emotion is automatic now, not selectable."""
+    return "auto" if is_female_voice() else "off"
 
 
 def is_emotion_name(value: str) -> bool:
-    """True for a preset or a recognised synonym ("sadness", "romantic", ...)."""
-    v = str(value or "").strip().lower().replace(" ", "_")
-    return v in EMOTION_PRESETS or v in _EMOTION_ALIASES
+    return False
+
+
+def normalize_emotion(value: str) -> str:
+    return get_emotion()
+
+
+def save_emotion(name: str) -> None:
+    """No-op: the mood is no longer a stored setting."""
+    return None
 
 TTS_ENGINES = ("live", "rest")
 DEFAULT_TTS_ENGINE = "live"
@@ -275,19 +242,6 @@ def get_voice_style_instruction() -> str:
 def save_voice_style(style: str) -> None:
     v = str(style or "").strip().lower()
     _patch(voice_style=v if v in VOICE_STYLES else DEFAULT_VOICE_STYLE)
-
-
-def get_emotion() -> str:
-    return normalize_emotion(str(_read().get("voice_emotion", DEFAULT_EMOTION)))
-
-
-def get_emotion_instruction() -> str:
-    """Prompt text for the chosen emotional colour ("" for none)."""
-    return EMOTION_PRESETS.get(get_emotion(), "")
-
-
-def save_emotion(name: str) -> None:
-    _patch(voice_emotion=normalize_emotion(name))
 
 
 def get_voice_tempo() -> float:

@@ -1174,12 +1174,13 @@ class CustomizeOverlay(_Overlay):
         )
         form.addWidget(self.gateway_token)
 
-        voice_lbl = QLabel("VOICE")
+        voice_lbl = QLabel("VOICE (FEMALE / MALE)")
         voice_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
         form.addWidget(voice_lbl)
         self.voice = QComboBox()
-        self.voice.addItems(cfg.AVAILABLE_VOICES)
-        self.voice.setCurrentText(cfg.get_voice())
+        for name in cfg.AVAILABLE_VOICES:
+            self.voice.addItem(cfg.voice_label(name), name)
+        self.voice.setCurrentIndex(max(0, self.voice.findData(cfg.get_voice())))
         self.voice.setStyleSheet(
             f"background:{C.PANEL2}; color:{C.TEXT}; border:1px solid {C.BORDER}; padding:6px;"
         )
@@ -1193,15 +1194,6 @@ class CustomizeOverlay(_Overlay):
         self.voice_style.setCurrentText(cfg.get_voice_style())
         self.voice_style.setStyleSheet(self.voice.styleSheet())
         form.addWidget(self.voice_style)
-
-        emotion_lbl = QLabel("EMOTION (TONE OF THE VOICE)")
-        emotion_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
-        form.addWidget(emotion_lbl)
-        self.emotion = QComboBox()
-        self.emotion.addItems(list(cfg.EMOTION_PRESETS))
-        self.emotion.setCurrentText(cfg.get_emotion())
-        self.emotion.setStyleSheet(self.voice.styleSheet())
-        form.addWidget(self.emotion)
 
         tempo_lbl = QLabel("VOICE SPEED (1.0 = NORMAL, 0.8 = VERY SLOW)")
         tempo_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
@@ -1303,13 +1295,11 @@ class CustomizeOverlay(_Overlay):
         previous_voice = cfg.get_voice()
         previous_style = cfg.get_voice_style()
         previous_tempo = cfg.get_voice_tempo()
-        previous_emotion = cfg.get_emotion()
         cfg.save_assistant_config(cfg.get_assistant_name(), self.user_input.text())
         cfg.save_groq_key(self.groq_input.text())
         cfg.save_gateway_config(self.gateway_url.text(), self.gateway_token.text())
-        cfg.save_voice(self.voice.currentText())
+        cfg.save_voice(self.voice.currentData() or self.voice.currentText())
         cfg.save_voice_style(self.voice_style.currentText())
-        cfg.save_emotion(self.emotion.currentText())
         cfg.save_voice_tempo(self.voice_tempo.currentData())
         cfg.save_tts_engine(self.tts_engine.currentText())
         cfg.save_expressive_tts_enabled(self.expr_tts.isChecked())
@@ -1324,9 +1314,8 @@ class CustomizeOverlay(_Overlay):
         # A voice or style change only reaches the model on a fresh connection;
         # without this the new voice was ignored until the app was restarted.
         if (
-            previous_voice != self.voice.currentText()
+            previous_voice != (self.voice.currentData() or self.voice.currentText())
             or previous_style != self.voice_style.currentText()
-            or previous_emotion != self.emotion.currentText()
             or previous_tempo != cfg.get_voice_tempo()
         ):
             notify = getattr(self.ui, "on_voice_change", None)
