@@ -129,6 +129,7 @@ from memory.config_manager import (
     get_gemini_key,
     get_media_resolution,
     get_output_device,
+    get_output_gain,
     get_proactive_audio_enabled,
     get_push_to_talk_enabled,
     get_thinking_enabled,
