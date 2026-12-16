@@ -14,7 +14,7 @@ import threading
 from core import gemini
 from memory.memory_manager import update_memory
 
-_PROMPT = """From this exchange, extract only durable facts about the USER that
+_PROMPT_HEAD = """From this exchange, extract only durable facts about the USER that
 would still be true next week: their name, preferences, people, projects,
 devices, work, recurring plans. Ignore one-off requests, questions, opinions
 about the assistant, and anything the assistant said about itself.
@@ -22,17 +22,29 @@ about the assistant, and anything the assistant said about itself.
 Return ONLY a JSON array (possibly empty). Each item:
 {"category": "identity|preferences|projects|people|work|devices|notes",
  "key": "short snake_case label", "value": "one short sentence"}
-
-USER: {user}
-ASSISTANT: {assistant}
 """
+
+
+def _prompt(user_text: str, assistant_text: str) -> str:
+    # Built by concatenation, never str.format: the schema above is full of
+    # braces and format() would read them as fields (KeyError: '"category"').
+    return (
+        _PROMPT_HEAD
+        + "\nUSER: "
+        + user_text[:2000]
+        + "\nASSISTANT: "
+        + assistant_text[:2000]
+        + "\n"
+    )
 
 
 def extract(user_text: str, assistant_text: str) -> list[dict]:
     if not (user_text or "").strip() or not (assistant_text or "").strip():
         return []
-    prompt = _PROMPT.format(user=user_text[:2000], assistant=assistant_text[:2000])
+    prompt = _prompt(user_text, assistant_text)
     data = gemini.as_json(prompt, tier=gemini.FAST, default=[])
+    if isinstance(data, dict):
+        data = [data]
     if not isinstance(data, list):
         return []
     facts = []

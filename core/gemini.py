@@ -303,6 +303,36 @@ def text(
     return (getattr(response, "text", None) or "").strip() or default
 
 
+def _parse_json(raw: str):
+    """Pull the first JSON value out of a model reply.
+
+    The old version sliced from the first "{" to the last "}", which turned a
+    JSON array into its bare objects and made ``json.loads`` fail with
+    "Extra data" - every extraction after that silently returned nothing.
+    ``raw_decode`` instead stops at the end of the first complete value, so
+    arrays, single objects, fenced blocks and trailing prose all work.
+    """
+    text = raw.strip()
+    if text.startswith("```"):
+        parts = text.split("```")
+        if len(parts) >= 2:
+            text = parts[1]
+        if text.lstrip().lower().startswith("json"):
+            text = text.lstrip()[4:]
+    decoder = json.JSONDecoder()
+    starts = sorted(p for p in (text.find("["), text.find("{")) if p >= 0)
+    for start in starts:
+        try:
+            value, _ = decoder.raw_decode(text, start)
+            return value
+        except Exception:
+            continue
+    try:
+        return json.loads(text)
+    except Exception:
+        return None
+
+
 def as_json(
     contents: Any,
     tier: str = FAST,
@@ -314,12 +344,8 @@ def as_json(
     raw = text(contents, tier=tier, config=config, timeout_ms=timeout_ms, key=key)
     if not raw:
         return default
-    if "{" in raw and "}" in raw:
-        raw = raw[raw.find("{") : raw.rfind("}") + 1]
-    elif "[" in raw and "]" in raw:
-        raw = raw[raw.find("[") : raw.rfind("]") + 1]
-    try:
-        return json.loads(raw)
-    except Exception as exc:
-        print(f"[Gemini] reply was not JSON: {exc}")
+    parsed = _parse_json(raw)
+    if parsed is None:
+        print(f"[Gemini] reply was not JSON: {raw[:120]!r}")
         return default
+    return parsed
