@@ -15,8 +15,9 @@ tool explicitly opens.
 
 **Voice & presence**
 - Gemini Live conversation with microphone streaming and spoken replies
-- Two voices: **Kore** (female, warm companion persona with automatic emotion and
-  mood mirroring) and **Puck** (male, plain)
+- Three voice options, two types: **Zephyr** (female, light and airy) or
+  **Kore** (female, deeper and fuller) with the warm companion persona, automatic
+  emotion and mood mirroring; **Puck** (male, plain)
 - Female voice has a Close Friend / Girlfriend relationship mode, mirrors your
   language (Roman Urdu/Hinglish/English) and switches mood with yours
 - Push-to-talk hotkey and an optional wake word (openWakeWord's pretrained

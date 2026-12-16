@@ -1223,6 +1223,22 @@ class CustomizeOverlay(_Overlay):
         self.voice_tempo.setStyleSheet(self.voice.styleSheet())
         form.addWidget(self.voice_tempo)
 
+        gain_lbl = QLabel("VOICE VOLUME (OUTPUT)")
+        gain_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
+        form.addWidget(gain_lbl)
+        self.voice_gain = QComboBox()
+        for text, value in (
+            ("Full (100%)", 1.0),
+            ("Soft (85%)", 0.85),
+            ("Quiet (70%)", 0.7),
+            ("Low (55%)", 0.55),
+            ("Whisper (40%)", 0.4),
+        ):
+            self.voice_gain.addItem(text, value)
+        self._select_gain(cfg.get_output_gain())
+        self.voice_gain.setStyleSheet(self.voice.styleSheet())
+        form.addWidget(self.voice_gain)
+
         tts_lbl = QLabel("TTS ENGINE")
         tts_lbl.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:2px;")
         form.addWidget(tts_lbl)
@@ -1303,10 +1319,21 @@ class CustomizeOverlay(_Overlay):
                 best = index
         self.voice_tempo.setCurrentIndex(best)
 
+    def _select_gain(self, gain: float) -> None:
+        """Pick the dropdown entry closest to the stored output gain."""
+        best = 0
+        for index in range(self.voice_gain.count()):
+            if abs(self.voice_gain.itemData(index) - gain) < abs(
+                self.voice_gain.itemData(best) - gain
+            ):
+                best = index
+        self.voice_gain.setCurrentIndex(best)
+
     def _save(self):
         previous_voice = cfg.get_voice()
         previous_style = cfg.get_voice_style()
         previous_tempo = cfg.get_voice_tempo()
+        previous_gain = cfg.get_output_gain()
         previous_relationship = cfg.get_relationship_mode()
         cfg.save_assistant_config(cfg.get_assistant_name(), self.user_input.text())
         cfg.save_groq_key(self.groq_input.text())
@@ -1315,6 +1342,7 @@ class CustomizeOverlay(_Overlay):
         cfg.save_relationship_mode(self.relationship.currentData())
         cfg.save_voice_style(self.voice_style.currentText())
         cfg.save_voice_tempo(self.voice_tempo.currentData())
+        cfg.save_output_gain(self.voice_gain.currentData())
         cfg.save_tts_engine(self.tts_engine.currentText())
         cfg.save_expressive_tts_enabled(self.expr_tts.isChecked())
         cfg.save_ui_sounds_enabled(self.ui_sounds.isChecked())
@@ -1331,6 +1359,7 @@ class CustomizeOverlay(_Overlay):
             previous_voice != (self.voice.currentData() or self.voice.currentText())
             or previous_style != self.voice_style.currentText()
             or previous_tempo != cfg.get_voice_tempo()
+            or previous_gain != cfg.get_output_gain()
             or previous_relationship != cfg.get_relationship_mode()
         ):
             notify = getattr(self.ui, "on_voice_change", None)

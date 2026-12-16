@@ -200,6 +200,19 @@ def _resample_pcm(samples, from_rate: int, to_rate: int):
     return np.clip(out, -32768, 32767).astype(np.int16)
 
 
+def _apply_gain(payload: bytes, gain: float) -> bytes:
+    """Attenuate int16 PCM before it reaches the speaker.
+
+    The Live API has no output-volume parameter and its signal arrives hot, so
+    the only place to tame it is here. Clipping is done in int32 first: squaring
+    int16 directly would wrap on loud samples.
+    """
+    if not payload or gain >= 0.999:
+        return payload
+    samples = np.frombuffer(payload, dtype=np.int16).astype(np.int32)
+    return np.clip(samples * gain, -32768, 32767).astype(np.int16).tobytes()
+
+
 def _stretch_stream(state: dict, samples, tempo: float) -> np.ndarray:
     """Play the reply slower (and slightly deeper) without changing the device.
 
@@ -1834,6 +1847,7 @@ class StonicaLive:
             in_turn = False
             idle_since = 0.0
             tempo = get_voice_tempo()
+            gain = get_output_gain()
             stretch = {"buf": np.empty(0, dtype=np.float32), "pos": 0.0}
             while True:
                 try:
@@ -1907,7 +1921,9 @@ class StonicaLive:
                             continue
                     else:
                         payload = bytes(batch)
-                    await asyncio.to_thread(stream.write, payload)
+                    await asyncio.to_thread(
+                        stream.write, _apply_gain(payload, gain)
+                    )
                 except (RuntimeError, asyncio.CancelledError):
                     break
         finally:

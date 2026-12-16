@@ -128,15 +128,17 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 
 # ── Assistant voice ─────────────────────────────────────────────────────────
 
-AVAILABLE_VOICES = ["Kore", "Puck"]
-DEFAULT_VOICE = "Kore"
+AVAILABLE_VOICES = ["Zephyr", "Kore", "Puck"]
+DEFAULT_VOICE = "Zephyr"
 
-# Two voices only: one female, one male. The rest of the Live API's prebuilt
-# set was clutter in the settings panel, so it is not offered any more.
-FEMALE_VOICE = "Kore"
+# Two female timbres and one male. Zephyr is the light, airy one and Kore the
+# deeper, fuller one; the settings label says which is which so the choice is
+# about the feeling, not a model name.
+FEMALE_VOICES = ("Zephyr", "Kore")
 MALE_VOICE = "Puck"
 VOICE_LABELS = {
-    FEMALE_VOICE: "FEMALE VOICE - KORE",
+    "Zephyr": "FEMALE VOICE - ZEPHYR (LIGHT, AIRY)",
+    "Kore": "FEMALE VOICE - KORE (DEEP, WARM)",
     MALE_VOICE: "MALE VOICE - PUCK",
 }
 
@@ -146,7 +148,7 @@ def voice_label(name: str) -> str:
 
 
 def is_female_voice(name: str | None = None) -> bool:
-    return (name or get_voice()) == FEMALE_VOICE
+    return (name or get_voice()) in FEMALE_VOICES
 
 # Delivery presets. The Live API has no rate/pitch parameter, so the voice is
 # steered with instructions in the system prompt - this is the only lever that
@@ -334,11 +336,12 @@ def get_voice_tempo() -> float:
 
     Below 1.0 the reply is read back slower *and* a little deeper, which is what
     gives the soft, intimate feel; the Live API itself has no speed control.
+    The female voice starts at 0.9 because at 1.0 it sounds rushed and flat.
     """
     try:
-        value = float(_read().get("voice_tempo", 1.0))
+        value = float(_read().get("voice_tempo", 0.9 if is_female_voice() else 1.0))
     except Exception:
-        return 1.0
+        return 0.9 if is_female_voice() else 1.0
     return max(0.7, min(1.0, value))
 
 
@@ -348,6 +351,28 @@ def save_voice_tempo(tempo: float) -> None:
     except Exception:
         value = 1.0
     _patch(voice_tempo=round(value, 2))
+
+
+def get_output_gain() -> float:
+    """Playback gain for the assistant's own voice (1.0 = untouched).
+
+    Gemini Live returns a hot, broadcast-level signal, so at 1.0 the voice is
+    much louder than the rest of the desktop. Attenuating the PCM before it
+    reaches the speaker is the only volume lever the Live API leaves us.
+    """
+    try:
+        value = float(_read().get("output_gain", 0.7))
+    except Exception:
+        return 0.7
+    return max(0.2, min(1.0, value))
+
+
+def save_output_gain(gain: float) -> None:
+    try:
+        value = max(0.2, min(1.0, float(gain)))
+    except Exception:
+        value = 0.7
+    _patch(output_gain=round(value, 2))
 
 
 def get_tts_engine() -> str:

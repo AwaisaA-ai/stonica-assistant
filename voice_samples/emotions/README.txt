@@ -19,15 +19,19 @@ Purani voice (Leda) ke samples bhi mojood hain:
 (_final = tempo 0.9 laga hua, bilkul app jaisa. Bina _final wali raw hain.)
 
 Emotion
-- Ab emotion koi setting nahi hai: female voice (Kore) khud ba khud user ke
-  mood ko mirror karti hai, har turn, bina tool ke.
+- Ab emotion koi setting nahi hai: female voices (Zephyr / Kore) khud ba khud
+  user ke mood ko mirror karti hain, har turn, bina tool ke.
+- Female voice ki do timbre hain: Zephyr (light, airy) aur Kore (deep, warm).
+  Jo feeling chahiye wahi chunein - dono par persona aur emotion same hai.
 - Male voice (Puck) plain rehti hai - us par emotion apply nahi hota.
-- Settings -> Customise me VOICE (FEMALE / MALE) aur RELATIONSHIP MODE
-  (Close Friend / Girlfriend) chunte hain. Relationship mode sirf female
-  voice par lagta hai.
+- Settings -> Customise me VOICE (FEMALE / MALE), RELATIONSHIP MODE
+  (Close Friend / Girlfriend), VOICE SPEED aur VOICE VOLUME chunte hain.
+  Relationship mode sirf female voice par lagta hai.
 - Female voice ki persona: warm 24-year-old companion, user ki zaban mirror
   karti hai (Roman Urdu / Hinglish / English), mazak par hasi, pareshani par
   narm aur caring. Short answers aur tool sachai wahi rehte hain.
 - Purane "voice_emotion" / set_emotion ka koi asar nahi (ignore hota hai).
 - Expressive TTS ab gemini-3.8-flash-tts par chalta hai (style metadata
   support karta hai); fallback gemini-3.8-flash-lite-tts.
+- "Awaz bari/loud" lage to VOICE VOLUME 70% ya 55% par rakhein; 100% par
+  Live API ka signal desktop ke baqi audio se kaafi tez hota hai.
