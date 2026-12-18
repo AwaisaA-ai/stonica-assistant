@@ -227,7 +227,13 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 a page) goes through the bundled Playwright MCP server, which drives your own
 Chrome so existing logins already work. When Playwright is connected,
 `browser_control` navigation delegates to the Playwright tab, so opening a site
-and then snapshotting/clicking it uses one tab instead of two.
+and then snapshotting/clicking it uses one tab instead of two. Playwright
+controls its own tab in the "Stonica" group: your other open Chrome tabs are
+not part of the session, so "go to that site" opens the site in the Playwright
+tab (same profile, same logins), and `list_tabs` / `switch_tab` / `close_tab`
+apply to the Playwright-controlled tabs. If a snapshot shows `about:blank`,
+the fix is a `browser_control(action=navigate, url=...)` call, not switching
+Chrome tabs.
 
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in Chrome.

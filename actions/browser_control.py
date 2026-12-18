@@ -135,6 +135,51 @@ def _playwright_open(url: str, new_tab: bool = False) -> str:
     return str(result or "(no output)")
 
 
+_TAB_LINE = re.compile(
+    r"^\s*-\s*(\d+):\s*(\(current\)\s*)?\[(.*?)\]\((.*?)\)\s*$", re.MULTILINE
+)
+
+
+def _parse_tabs(output: str) -> list[dict]:
+    """Parse Playwright browser_tabs(list) output into tab rows."""
+    rows: list[dict] = []
+    for match in _TAB_LINE.finditer(output or ""):
+        rows.append(
+            {
+                "index": int(match.group(1)),
+                "current": bool(match.group(2)),
+                "title": (match.group(3) or "").strip(),
+                "url": (match.group(4) or "").strip(),
+            }
+        )
+    return rows
+
+
+def _tab_match(rows: list[dict], wanted: str) -> dict | None:
+    """Find a tab by index or by title/URL substring."""
+    wanted = (wanted or "").strip()
+    if not wanted:
+        return None
+    if wanted.isdigit():
+        for row in rows:
+            if row["index"] == int(wanted):
+                return row
+    needle = wanted.lower()
+    for row in rows:
+        if needle in row["title"].lower() or needle in row["url"].lower():
+            return row
+    return None
+
+
+def _pw_tabs(manager, action: str, **kwargs) -> str:
+    args = {"action": action, **kwargs}
+    return str(manager.call_tool("mcp__playwright__browser_tabs", args, timeout=30.0) or "")
+
+
+def _is_tool_error(text: str) -> bool:
+    return text.startswith(("Error:", "MCP tool", "The '"))
+
+
 def browser_control(parameters: dict, player=None, session_memory=None) -> str:
     action = str(parameters.get("action") or "").strip().lower().replace(" ", "_")
     if not action:
@@ -206,6 +251,24 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             return f"Searching YouTube for '{term}'."
 
         if action in ("list_tabs", "tabs"):
+            manager = _playwright_manager()
+            if manager is not None:
+                raw = _pw_tabs(manager, "list")
+                if _is_tool_error(raw):
+                    return raw
+                rows = _parse_tabs(raw)
+                if not rows:
+                    return (
+                        "No Playwright tabs are open right now. "
+                        "Use browser_control(action=navigate, url=<site>) to open one."
+                    )
+                lines = [
+                    "Playwright-controlled tabs (use the number or a title with switch_tab):"
+                ]
+                for row in rows:
+                    current = " (current)" if row["current"] else ""
+                    lines.append(f"{row['index']}.{current} {row['title']} - {row['url']}")
+                return "\n".join(lines)
             if not _focus_browser():
                 return "No browser window is open."
             gui = _gui()
@@ -223,10 +286,49 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             return "Open tabs:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(titles, 1))
 
         if action in ("switch_tab", "close_tab"):
+            tab = str(parameters.get("tab") or "").strip()
+            manager = _playwright_manager()
+            if manager is not None:
+                raw = _pw_tabs(manager, "list")
+                if _is_tool_error(raw):
+                    return raw
+                rows = _parse_tabs(raw)
+                if action == "switch_tab":
+                    if not tab:
+                        return "Which tab should I switch to?"
+                    match = _tab_match(rows, tab)
+                    if match is None:
+                        available = (
+                            ", ".join(f"{r['index']}: {r['title']}" for r in rows)
+                            or "none"
+                        )
+                        return (
+                            f"No Playwright-controlled tab matches '{tab}' (tabs in my session: {available}). "
+                            "Use browser_control(action=navigate, url=<site>) to open that site in the "
+                            "Playwright tab; it uses the same Chrome profile and logins as your other tabs."
+                        )
+                    out = _pw_tabs(manager, "select", index=match["index"])
+                    if _is_tool_error(out):
+                        return out
+                    return f"Switched to tab {match['index']}: {match['title']}."
+                if not rows:
+                    return "No Playwright tabs are open. Nothing was closed."
+                if tab:
+                    match = _tab_match(rows, tab)
+                    if match is None:
+                        return (
+                            f"I could not find a Playwright tab matching '{tab}'. "
+                            "Nothing was closed."
+                        )
+                else:
+                    match = next((r for r in rows if r["current"]), rows[0])
+                out = _pw_tabs(manager, "close", index=match["index"])
+                if _is_tool_error(out):
+                    return out
+                return f"Closed tab {match['index']}: {match['title']}."
             if not _focus_browser():
                 return "No browser window is open."
             gui = _gui()
-            tab = str(parameters.get("tab") or "").strip()
             if action == "switch_tab":
                 if not tab:
                     return "Which tab should I switch to?"
@@ -349,8 +451,14 @@ TOOL = {
         "navigate, new_tab, search, youtube, list_tabs, switch_tab, close_tab, "
         "scroll, back, forward, refresh, screenshot, close, maximize. When "
         "Playwright MCP is connected, navigate/new_tab/search/youtube open in the "
-        "same Chrome tab that the mcp__playwright__browser_* tools control, so "
-        "one request needs only one navigate call - never call "
+        "same Chrome tab that the mcp__playwright__browser_* tools control, and "
+        "list_tabs/switch_tab/close_tab operate on those Playwright-controlled "
+        "tabs only - never on the user's other Chrome tabs. A blank/about:blank "
+        "snapshot means no page is open in the Playwright tab: call "
+        "browser_control(action=navigate, url=...) instead of switch_tab. To go "
+        "to a site the user has open in another Chrome tab, navigate to that "
+        "site's URL in the Playwright tab (same profile, same logins). One "
+        "request needs only one navigate call - never call "
         "mcp__playwright__browser_navigate or browser_tabs(new) again after it. "
         "Use new_tab only when the user explicitly asks for a new tab. For "
         "in-page DOM work (click a link or button by its name, fill a form, "
