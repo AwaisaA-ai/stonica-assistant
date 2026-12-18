@@ -258,6 +258,20 @@ def open_app(parameters: dict, player=None, session_memory=None) -> str:
         return "Which application should I open?"
 
     key = raw.lower()
+    # "Recycle bin kholo" / "open the Recycle Bin" must only open the window.
+    # It used to run Clear-RecycleBin here, so asking to OPEN the folder wiped
+    # it without any confirmation. Emptying is a separate, confirmed action.
+    if "recycle" in key or "trash bin" in key:
+        from actions import computer_settings as _settings_tool
+
+        wants_empty = any(
+            word in key
+            for word in ("empty", "clear", "clean", "khali", "khaali", "saaf")
+        )
+        if wants_empty:
+            return _settings_tool.empty_recycle_bin()
+        return _settings_tool.open_recycle_bin()
+
     target = _ALIASES.get(key, {}).get(_SYSTEM, raw)
 
     hints: list[str] = []

@@ -854,6 +854,51 @@ def _power(action: str) -> str:
     return f"Unknown power action '{action}'."
 
 
+# ─── Recycle Bin ─────────────────────────────────────────────────────────
+
+def _clear_recycle_bin_now() -> str:
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode == 0:
+            return "Emptied the Recycle Bin."
+        return f"Recycle Bin empty (PowerShell exit {result.returncode})."
+    except subprocess.TimeoutExpired:
+        return "Recycle Bin empty is taking too long; it may still be running."
+    except Exception as exc:
+        return f"Could not empty the Recycle Bin: {exc}"
+
+
+def empty_recycle_bin() -> str:
+    """Permanently clear the Recycle Bin, only after HUD confirmation."""
+    if _SYSTEM != "Windows":
+        return "Recycle Bin empty is only supported on Windows."
+    return _confirm.request(
+        "empty_recycle_bin",
+        "Empty the Recycle Bin?",
+        "Everything in the Recycle Bin will be deleted permanently. "
+        "This cannot be undone.",
+        _clear_recycle_bin_now,
+    )
+
+
+def open_recycle_bin() -> str:
+    """Show the Recycle Bin window; never changes its contents."""
+    if _SYSTEM != "Windows":
+        return "Opening the Recycle Bin is only supported on Windows."
+    try:
+        subprocess.Popen(
+            ["explorer.exe", "shell:RecycleBinFolder"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return "Opened the Recycle Bin."
+    except Exception as exc:
+        return f"Could not open the Recycle Bin: {exc}"
+
+
 # ─── Main Handler ────────────────────────────────────────────────────────
 
 def computer_settings(parameters: dict, player=None, session_memory=None) -> str:
@@ -1081,13 +1126,14 @@ def computer_settings(parameters: dict, player=None, session_memory=None) -> str
                 subprocess.Popen(["taskmgr.exe"])
             return "Opened Task Manager."
 
-        if action in ("empty_recycle_bin", "recycle_bin"):
-            if _SYSTEM == "Windows":
-                subprocess.Popen(
-                    ["powershell", "-NoProfile", "-Command", "Clear-RecycleBin -Force"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-            return "Emptied the Recycle Bin."
+        # Opening the Recycle Bin and emptying it are different operations:
+        # only empty when the user explicitly asked for it, and only after the
+        # HUD confirmation.
+        if action in ("recycle_bin", "open_recycle_bin", "recycle_bin_open"):
+            return open_recycle_bin()
+
+        if action in ("empty_recycle_bin", "clear_recycle_bin"):
+            return empty_recycle_bin()
 
         if action in ("night_light_on", "night_light_off", "dark_mode", "light_mode"):
             return "That display setting has to be changed in Windows Settings."
@@ -1111,7 +1157,9 @@ TOOL = {
         "clipboard copy/paste/cut/undo/redo/select_all/save/find, "
         "type_text, press_key, screenshot, "
         "media play_pause/next_track/previous_track/stop_media, "
-        "task_manager, recycle_bin"
+        "task_manager, open_recycle_bin (shows the Recycle Bin window), "
+        "empty_recycle_bin (permanently clears it - only when the user explicitly "
+        "asks to empty or clear the Recycle Bin)"
     ),
     "parameters": {
         "type": "OBJECT",
