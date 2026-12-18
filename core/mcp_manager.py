@@ -50,6 +50,7 @@ import sys
 import threading
 import time
 import traceback
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -488,6 +489,24 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         return
 
 
+_active_manager_ref: weakref.ReferenceType["McpManager"] | None = None
+
+
+def active_manager() -> "McpManager | None":
+    """The running bridge, or None.
+
+    Lets a local tool share an MCP server's session: browser_control asks the
+    Playwright server to navigate, so navigation and the DOM tools (snapshot,
+    click, ...) use the *same* Chrome tab instead of opening two tabs.
+    """
+    manager = _active_manager_ref() if _active_manager_ref is not None else None
+    if manager is None:
+        return None
+    if manager._shutdown.is_set() or manager._loop is None:
+        return None
+    return manager
+
+
 class McpManager:
     """Blocking facade over a background MCP client loop."""
 
@@ -665,13 +684,16 @@ class McpManager:
     def start(self) -> None:
         """Start the webhook and the background loop. Calling it twice is a
         no-op, so callers do not need to track the state themselves."""
+        global _active_manager_ref
         if ClientSession is None:
             self._log("the 'mcp' package is missing — pip install mcp")
             self._ready.set()
             return
         if self._thread and self._thread.is_alive():
+            _active_manager_ref = weakref.ref(self)
             return
         self._start_webhook()
+        _active_manager_ref = weakref.ref(self)
         self._thread = threading.Thread(
             target=self._thread_main, name="stonica-mcp", daemon=True
         )
@@ -684,7 +706,10 @@ class McpManager:
     def stop(self, timeout: float = 6.0) -> None:
         """Ask the loop to shut down and close the webhook. Safe on a manager
         that was never started."""
+        global _active_manager_ref
         self._shutdown.set()
+        if _active_manager_ref is not None and _active_manager_ref() is self:
+            _active_manager_ref = None
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         if self._httpd is not None:

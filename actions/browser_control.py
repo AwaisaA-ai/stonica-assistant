@@ -71,11 +71,68 @@ def _clean_title(title: str) -> str:
     return title.strip()
 
 
+_OPEN_DEDUPE_SECONDS = 3.0
+_last_open = {"url": "", "at": 0.0}
+
+
+def _already_opened(url: str) -> bool:
+    return (
+        _last_open["url"] == url
+        and (time.monotonic() - float(_last_open["at"])) < _OPEN_DEDUPE_SECONDS
+    )
+
+
+def _remember_opened(url: str) -> None:
+    _last_open["url"] = url
+    _last_open["at"] = time.monotonic()
+
+
 def _open(url: str, new_tab: bool = False) -> None:
     if new_tab:
         webbrowser.open_new_tab(url)
     else:
-        webbrowser.open(url, new=0)
+        webbrowser.open(url, new=2)
+
+
+def _playwright_manager():
+    """The running MCP bridge when the Playwright tools are ready, else None."""
+    try:
+        from core import mcp_manager
+
+        manager = mcp_manager.active_manager()
+        if manager is None:
+            return None
+        names = {d.get("name") for d in manager.tool_declarations()}
+        if "mcp__playwright__browser_navigate" in names:
+            return manager
+    except Exception:
+        pass
+    return None
+
+
+def _playwright_open(url: str, new_tab: bool = False) -> str:
+    """Open url in the Playwright-controlled Chrome tab.
+
+    Returns the tool output, or '' when Playwright is not available. When it
+    IS available we never fall back to webbrowser: mixing the two openers is
+    what produced two tabs (one OS-opened tab plus Playwright's own tab).
+    """
+    manager = _playwright_manager()
+    if manager is None:
+        return ""
+    if new_tab:
+        result = manager.call_tool(
+            "mcp__playwright__browser_tabs",
+            {"action": "new", "url": url},
+            timeout=90.0,
+        )
+    else:
+        result = manager.call_tool(
+            "mcp__playwright__browser_navigate",
+            {"url": url},
+            timeout=90.0,
+        )
+    return str(result or "(no output)")
 
 
 def browser_control(parameters: dict, player=None, session_memory=None) -> str:
@@ -92,12 +149,28 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
     try:
         if action in ("navigate", "go", "open"):
             target = _url(url or query)
+            if _already_opened(target):
+                return f"{target} was already opened a moment ago."
+            result = _playwright_open(target)
+            if result:
+                if not result.startswith(("Error:", "MCP tool", "The '")):
+                    _remember_opened(target)
+                return result
             _open(target)
+            _remember_opened(target)
             return f"Opened {target}."
 
         if action in ("new_tab", "tab"):
             target = _url(url or query) if (url or query) else "https://www.google.com"
+            if _already_opened(target):
+                return f"{target} was already opened a moment ago."
+            result = _playwright_open(target, new_tab=True)
+            if result:
+                if not result.startswith(("Error:", "MCP tool", "The '")):
+                    _remember_opened(target)
+                return result
             _open(target, new_tab=True)
+            _remember_opened(target)
             return f"Opened a new tab at {target}."
 
         if action == "search":
@@ -105,7 +178,15 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             if not term:
                 return "What should I search for?"
             target = "https://www.google.com/search?q=" + quote_plus(term)
+            if _already_opened(target):
+                return "That search was already opened a moment ago."
+            result = _playwright_open(target)
+            if result:
+                if not result.startswith(("Error:", "MCP tool", "The '")):
+                    _remember_opened(target)
+                return f"Searched Google for '{term}'.\n{result}"
             _open(target)
+            _remember_opened(target)
             return f"Searched Google for '{term}'."
 
         if action == "youtube":
@@ -113,7 +194,15 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             if not term:
                 return "What should I play on YouTube?"
             target = "https://www.youtube.com/results?search_query=" + quote_plus(term)
+            if _already_opened(target):
+                return "That YouTube search was already opened a moment ago."
+            result = _playwright_open(target)
+            if result:
+                if not result.startswith(("Error:", "MCP tool", "The '")):
+                    _remember_opened(target)
+                return f"Searching YouTube for '{term}'.\n{result}"
             _open(target)
+            _remember_opened(target)
             return f"Searching YouTube for '{term}'."
 
         if action in ("list_tabs", "tabs"):
@@ -139,6 +228,8 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             gui = _gui()
             tab = str(parameters.get("tab") or "").strip()
             if action == "switch_tab":
+                if not tab:
+                    return "Which tab should I switch to?"
                 if tab.isdigit():
                     gui.hotkey("ctrl", str(int(tab)))
                     return f"Switched to tab {tab}."
@@ -149,6 +240,16 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                 return f"I could not find a tab matching '{tab}'."
             if tab.isdigit():
                 gui.hotkey("ctrl", str(int(tab)))
+                time.sleep(0.2)
+            elif tab:
+                found = False
+                for _ in range(12):
+                    gui.hotkey("ctrl", "tab")
+                    if tab.lower() in _active_title().lower():
+                        found = True
+                        break
+                if not found:
+                    return f"I could not find a tab matching '{tab}'. Nothing was closed."
             gui.hotkey("ctrl", "w")
             return "Closed the tab."
 
@@ -246,7 +347,12 @@ TOOL = {
     "description": (
         "Controls the web browser for navigation and window-level work: "
         "navigate, new_tab, search, youtube, list_tabs, switch_tab, close_tab, "
-        "scroll, back, forward, refresh, screenshot, close, maximize. For "
+        "scroll, back, forward, refresh, screenshot, close, maximize. When "
+        "Playwright MCP is connected, navigate/new_tab/search/youtube open in the "
+        "same Chrome tab that the mcp__playwright__browser_* tools control, so "
+        "one request needs only one navigate call - never call "
+        "mcp__playwright__browser_navigate or browser_tabs(new) again after it. "
+        "Use new_tab only when the user explicitly asks for a new tab. For "
         "in-page DOM work (click a link or button by its name, fill a form, "
         "select an option, read the page) use the mcp__playwright__browser_* "
         "tools with a snapshot first."

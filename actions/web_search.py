@@ -19,8 +19,6 @@ from __future__ import annotations
 
 import contextlib
 import time
-import webbrowser
-from urllib.parse import quote_plus
 
 from core import gemini
 
@@ -188,13 +186,13 @@ def web_search(parameters: dict, player=None, session_memory=None) -> str:
             answer = _write_up(query, mode, items, aspect, rows) or _raw_answer(query, rows)
 
     if not answer:
-        # Both backends are down; still open the search so the user is not stuck.
-        url = f"https://www.google.com/search?q={quote_plus(query)}"
-        with contextlib.suppress(Exception):
-            webbrowser.open(url)
+        # Both backends are down. Opening a tab here used to duplicate the tab
+        # when the model also called browser_control; let the user ask for a
+        # browser search explicitly instead.
         return (
-            "I could not reach the search service, so I opened a Google search "
-            f"for '{query}' in the browser."
+            "I could not reach any search service right now (Gemini grounding "
+            "and DuckDuckGo both failed). Nothing was opened in the browser. "
+            f"Try again, or ask me to open a Google search for '{query}'."
         )
 
     if session_memory is not None:

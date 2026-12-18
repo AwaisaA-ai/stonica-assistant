@@ -225,7 +225,9 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 `browser_control` handles navigation and window-level work. In-page work
 (clicking a named link or button, filling a form, selecting an option, reading
 a page) goes through the bundled Playwright MCP server, which drives your own
-Chrome so existing logins already work:
+Chrome so existing logins already work. When Playwright is connected,
+`browser_control` navigation delegates to the Playwright tab, so opening a site
+and then snapshotting/clicking it uses one tab instead of two.
 
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in Chrome.
