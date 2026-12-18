@@ -140,6 +140,98 @@ _NAME_SAFE = re.compile(r"[^A-Za-z0-9_]")
 _GEMINI_NAME_MAX = 64
 _RESULT_LIMIT = 12_000
 
+_PLAYWRIGHT_EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
+
+
+def _browser_user_data_dirs() -> dict[str, Path]:
+    home = Path.home()
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        return {
+            "chrome": local / "Google" / "Chrome" / "User Data",
+            "msedge": local / "Microsoft" / "Edge" / "User Data",
+        }
+    if sys.platform == "darwin":
+        support = home / "Library" / "Application Support"
+        return {
+            "chrome": support / "Google" / "Chrome",
+            "msedge": support / "Microsoft" / "Edge",
+        }
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    return {
+        "chrome": config / "google-chrome",
+        "msedge": config / "microsoft-edge",
+    }
+
+
+def _extension_profile(browser: str, user_data: Path | None = None) -> str | None:
+    """Name of the browser profile that has the Playwright Extension installed.
+
+    Prefers the profile Chrome/Edge last used (Local State -> profile.last_used),
+    then "Default", then any "Profile N".
+    """
+    if user_data is None:
+        user_data = _browser_user_data_dirs().get(browser)
+    if user_data is None or not user_data.is_dir():
+        return None
+    candidates: list[str] = []
+    try:
+        state = json.loads((user_data / "Local State").read_text(encoding="utf-8"))
+        last_used = str((state.get("profile") or {}).get("last_used") or "").strip()
+        if last_used:
+            candidates.append(last_used)
+    except Exception:
+        pass
+    candidates.append("Default")
+    try:
+        candidates.extend(
+            sorted(entry.name for entry in user_data.iterdir() if entry.is_dir())
+        )
+    except Exception:
+        pass
+    seen: set[str] = set()
+    for name in candidates:
+        if not name or name in seen or not name.startswith(("Default", "Profile ")):
+            continue
+        seen.add(name)
+        if (user_data / name / "Extensions" / _PLAYWRIGHT_EXTENSION_ID).is_dir():
+            return name
+    return None
+
+
+def _with_extension_profile(args: list[str]) -> list[str]:
+    """Point Playwright MCP at the profile that actually holds the extension.
+
+    With ``--extension`` Playwright opens/validates the "Default" Chrome
+    profile unless told otherwise, so a browser whose active profile is
+    "Profile 5" fails with "Playwright Extension not found in ...\\Default".
+    """
+    if "--extension" not in args:
+        return args
+    if any(
+        a == "--profile-dir-name" or a.startswith("--profile-dir-name=")
+        for a in args
+    ):
+        return args
+    if any(
+        a == "--cdp-endpoint" or a.startswith("--cdp-endpoint=") for a in args
+    ):
+        return args
+    browser = "chrome"
+    if "--browser" in args:
+        index = args.index("--browser")
+        if index + 1 < len(args):
+            browser = args[index + 1]
+    elif any(a.startswith("--browser=") for a in args):
+        browser = next(a.split("=", 1)[1] for a in args if a.startswith("--browser="))
+    if browser not in ("chrome", "msedge"):
+        return args
+    profile = _extension_profile(browser)
+    if profile:
+        return [*args, "--profile-dir-name", profile]
+    return args
+
+
 _DEFAULT_CONFIG: dict[str, Any] = {
     "webhook": {"port": 8770, "token": ""},
     "notifications": {
@@ -1072,6 +1164,7 @@ class McpManager:
         if command in ("python", "python3"):
             command = sys.executable
         args = [str(a) for a in (server_cfg.get("args") or [])]
+        args = _with_extension_profile(args)
         cwd = server_cfg.get("cwd")
         cwd_path = (self.base_dir / str(cwd)).resolve() if cwd else self.base_dir
         env = os.environ.copy()

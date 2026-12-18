@@ -231,9 +231,17 @@ and then snapshotting/clicking it uses one tab instead of two.
 
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in Chrome.
-2. Start Stonica. The first browser action opens a connect page - approve it
-   and pick the tabs (or a tab group) it may control.
-3. The server runs as the `playwright` entry in `config/mcp_servers.json`
+2. Start Stonica. Stonica finds the Chrome/Edge profile that actually has the
+   extension (the last-used profile, e.g. `Profile 5`, not only `Default`) and
+   passes `--profile-dir-name` to the server, so the "Playwright Extension not
+   found" error does not appear on multi-profile browsers.
+3. The first browser action opens a connect page - approve it and pick the tabs
+   (or a tab group) it may control. To skip that prompt on every restart, open
+   the extension's **Manage clients** page in Chrome, copy the
+   `PLAYWRIGHT_MCP_EXTENSION_TOKEN=...` line and put it under `env` of the
+   `playwright` entry in `config/mcp_servers.json` (that file is local and
+   gitignored).
+4. The server runs as the `playwright` entry in `config/mcp_servers.json`
    (`--extension --browser chrome`), with a narrow allowlist: snapshot, find,
    click, type, fill form, select option, press key, hover, tabs, navigate,
    screenshot. Code execution, cookie/storage writes, uploads and browser close
