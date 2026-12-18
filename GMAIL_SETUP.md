@@ -49,12 +49,15 @@ next to `api_keys.json`. That is the only manual file step.
 
 ## 6. First consent
 
-Start Stonica and ask:
+Start Stonica and ask for your mail, for example:
 
-> "gmail status"
+> "Gmail me unread mails dikhao"
 
-The first call opens a browser. Sign in, approve the two scopes, and the token is
-written to `config/gmail_token.json`. Later calls refresh it silently.
+(`gmail status` only checks the files; it does not open the browser.) The first
+real Gmail request opens a browser. Sign in, approve the two scopes, and the
+token is written to `config/gmail_token.json`. You have about three minutes to
+finish the consent page. Later calls refresh the token silently; if the refresh
+token was revoked or expired, Stonica opens the browser for a fresh sign-in.
 
 If you prefer not to open the browser from inside the app, run this once in the
 project folder:
@@ -80,6 +83,10 @@ are stored in Gmail and you can review them there.
 **`access_denied`** — your address is not in Test users, or you did not approve
 both scopes. Fix the consent screen and delete `config/gmail_token.json`, then
 retry.
+
+**`gmail_credentials.json is a folder, not a file`** — the download was saved
+as a folder (or a folder with that name is in the way). Delete it and save the
+JSON file with the same name.
 
 **`invalid_client`** — the downloaded JSON is not an OAuth *Desktop app* client,
 or it belongs to a different project. Download it again.

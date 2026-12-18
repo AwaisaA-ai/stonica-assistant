@@ -19,6 +19,11 @@ def _headers(payload: dict) -> dict:
     return {h.get("name", ""): h.get("value", "") for h in payload.get("headers", [])}
 
 
+def _header(value: str) -> str:
+    """Fold a value onto one line so a newline cannot inject a header."""
+    return " ".join(str(value).split())
+
+
 def _body(payload: dict) -> str:
     chunks = []
     if payload.get("body", {}).get("data"):
@@ -53,7 +58,7 @@ def _list(service, query: str, limit: int) -> str:
         ).execute()
         headers = _headers(data.get("payload", {}))
         lines.append(
-            f"• [{message['id'][:10]}] {headers.get('Subject', '(no subject)')} — "
+            f"• [{message['id']}] {headers.get('Subject', '(no subject)')} — "
             f"{headers.get('From', '?')} ({headers.get('Date', '')[:16]})"
         )
     return "\n".join(lines)
@@ -75,20 +80,51 @@ def _read(service, message_id: str) -> str:
 
 def _raw(to: str, subject: str, body: str) -> dict:
     message = MIMEText(body)
-    message["to"] = to
-    message["subject"] = subject
+    message["to"] = _header(to)
+    message["subject"] = _header(subject)
     return {"raw": base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")}
+
+
+def _setup_guide() -> str:
+    """Step-by-step Gmail setup for a first-time user."""
+    return (
+        "Gmail is not set up yet. One-time setup (about 2 minutes):\n"
+        "1. Open https://console.cloud.google.com/ and sign in with your Google account.\n"
+        "2. Create a project (e.g. Stonica-Local), then APIs & Services → Library → enable Gmail API.\n"
+        "3. OAuth consent screen → External → Create → App name \"Stonica\".\n"
+        "   Add scopes: gmail.modify and gmail.send (modify includes reading).\n"
+        "   Test users → add your own Gmail address.\n"
+        "4. Credentials → Create credentials → OAuth client ID → Desktop app → download JSON.\n"
+        "5. Save the downloaded file as config/gmail_credentials.json (next to api_keys.json).\n"
+        "6. Start Stonica and ask for your mail — the browser opens for sign-in,\n"
+        "   and the token is saved to config/gmail_token.json.\n"
+        "After that you can say: unread mails, search <name>, read a mail, send a mail, reply."
+    )
 
 
 def gmail(parameters: dict, player=None, session_memory=None) -> str:
     action = str(parameters.get("action") or "").strip().lower()
     if not action:
         return "Which Gmail action should I perform?"
-    if not gmail_client.is_configured():
+
+    problem = gmail_client.credentials_error()
+
+    if action == "setup":
+        return f"{problem}\n\n{_setup_guide()}" if problem else _setup_guide()
+
+    if action == "status":
+        if problem:
+            return f"{problem}\n\n{_setup_guide()}"
+        if gmail_client.has_token():
+            return "Gmail is set up and ready — you can ask me to read, search, send or reply to mail."
         return (
-            "Gmail is not set up. Save the OAuth client file as "
-            "config/gmail_credentials.json, then ask me again."
+            "Gmail credentials are saved but you haven't signed in yet. "
+            "Ask me 'gmail status' again after you complete the browser sign-in, "
+            "or just ask for your unread mail — it will open the browser for consent."
         )
+
+    if problem:
+        return f"{problem}\n\n{_setup_guide()}"
 
     try:
         service = gmail_client._service()
@@ -96,8 +132,12 @@ def gmail(parameters: dict, player=None, session_memory=None) -> str:
         return f"Gmail could not start: {exc}"
 
     query = str(parameters.get("query") or "").strip()
-    limit = int(parameters.get("max_results") or 10)
-    message_id = str(parameters.get("message_id") or "").strip()
+    try:
+        limit = int(parameters.get("max_results") or 10)
+    except (TypeError, ValueError):
+        limit = 10
+    limit = max(1, min(25, limit))
+    message_id = str(parameters.get("message_id") or "").strip().strip("[]").strip()
     to = str(parameters.get("to") or "").strip()
     subject = str(parameters.get("subject") or "").strip()
     body = str(parameters.get("body") or "").strip()
@@ -150,15 +190,34 @@ def gmail(parameters: dict, player=None, session_memory=None) -> str:
                 metadataHeaders=["From", "Subject", "Message-ID"],
             ).execute()
             headers = _headers(original.get("payload", {}))
+            thread_id = str(original.get("threadId") or "")
             reply_subject = headers.get("Subject", "")
             if not reply_subject.lower().startswith("re:"):
                 reply_subject = "Re: " + reply_subject
-            reply_to = headers.get("From", to)
+            reply_to = headers.get("From") or to or ""
+            if not reply_to:
+                return "I don't know who to reply to — the original message has no From address."
+            original_msg_id = headers.get("Message-ID", "")
 
             def run_reply() -> str:
                 try:
+                    # Threading headers make Gmail group the reply under the
+                    # original message instead of starting a new conversation.
+                    msg = MIMEText(body)
+                    msg["to"] = _header(reply_to)
+                    msg["subject"] = _header(reply_subject)
+                    if original_msg_id:
+                        msg["In-Reply-To"] = original_msg_id
+                        msg["References"] = original_msg_id
+                    payload: dict = {
+                        "raw": base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+                    }
+                    # threadId must be the thread id returned by the API; a
+                    # message id here is rejected by Gmail with a 400.
+                    if thread_id:
+                        payload["threadId"] = thread_id
                     service.users().messages().send(
-                        userId="me", body=_raw(reply_to, reply_subject, body)
+                        userId="me", body=payload
                     ).execute()
                     return f"Replied to {reply_to}."
                 except Exception as exc:
@@ -174,10 +233,22 @@ def gmail(parameters: dict, player=None, session_memory=None) -> str:
         if action in ("mark_read", "read_mark"):
             if not message_id:
                 return "I need a message id."
-            service.users().messages().modify(
-                userId="me", id=message_id, body={"removeLabelIds": ["UNREAD"]}
-            ).execute()
-            return "Marked as read."
+
+            def run_mark() -> str:
+                try:
+                    service.users().messages().modify(
+                        userId="me", id=message_id, body={"removeLabelIds": ["UNREAD"]}
+                    ).execute()
+                    return "Marked as read."
+                except Exception as exc:
+                    return f"Mark as read failed: {exc}"
+
+            return _confirm.request(
+                "gmail_mark_read",
+                f"Mark message {message_id[:10]} as read?",
+                "This changes the message state in Gmail.",
+                run_mark,
+            )
 
         return f"Unknown Gmail action '{action}'."
     except Exception as exc:
@@ -187,8 +258,9 @@ def gmail(parameters: dict, player=None, session_memory=None) -> str:
 TOOL = {
     "name": "gmail",
     "description": (
-        "Gmail through the OAuth API: unread, search, read, draft, send, reply, "
-        "mark_read. Use this for every Gmail request — not browser_control."
+        "Gmail through the OAuth API: setup, status, unread, search, read, draft, send, reply, "
+        "mark_read. Use this for every Gmail request — not browser_control. "
+        "If Gmail is not set up, any Gmail request returns the step-by-step setup guide."
     ),
     "parameters": {
         "type": "OBJECT",
