@@ -1246,11 +1246,12 @@ class StonicaLive:
             self.ui.write_log(f"[Tool] {name}")
         self.ui.set_state("THINKING")
 
-        # Duplicate guard for side-effecting tools.
-        side_effecting = {
-            "open_app", "send_message", "browser_control", "computer_control",
-            "computer_settings", "game_updater", "business_send_draft",
-        }
+        # Duplicate guard for outbound messaging only. Never include
+        # browser_control / computer_control / computer_settings: repeating
+        # Ctrl+A, a scroll, a tab list or a key press a moment later is normal
+        # input, and silently skipping it broke select-all/paste in Notepad,
+        # skipped scrolls and returned stale tab lists.
+        side_effecting = {"send_message", "business_send_draft"}
         if name in side_effecting:
             key = (name, json.dumps(args, sort_keys=True, default=str))
             now = time.monotonic()

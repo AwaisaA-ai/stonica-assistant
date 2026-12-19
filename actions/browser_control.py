@@ -10,10 +10,12 @@ unless the user explicitly asked for it.
 from __future__ import annotations
 
 import contextlib
+import json
 import platform
 import re
 import time
 import webbrowser
+from pathlib import Path
 from urllib.parse import quote_plus, urlsplit
 
 _SYSTEM = platform.system()
@@ -259,7 +261,13 @@ def _parse_tabs(output: str) -> list[dict]:
 
 
 def _tab_match(rows: list[dict], wanted: str) -> dict | None:
-    """Find a tab by index or by title/URL substring."""
+    """Find a tab by index or by title/URL substring.
+
+    A number only ever means that exact list index. If it is not in the list
+    (e.g. a stale number after another tab was closed) return None instead of
+    falling through to a substring search, which used to close a random tab
+    whose URL happened to contain the digit.
+    """
     wanted = (wanted or "").strip()
     if not wanted:
         return None
@@ -267,11 +275,22 @@ def _tab_match(rows: list[dict], wanted: str) -> dict | None:
         for row in rows:
             if row["index"] == int(wanted):
                 return row
+        return None
     needle = wanted.lower()
     for row in rows:
         if needle in row["title"].lower() or needle in row["url"].lower():
             return row
     return None
+
+
+def _tab_list_text(rows: list[dict]) -> str:
+    if not rows:
+        return "No Playwright tabs are open."
+    lines = ["Playwright-controlled tabs (use the number or a title with switch_tab):"]
+    for row in rows:
+        current = " (current)" if row["current"] else ""
+        lines.append(f"{row['index']}.{current} {row['title']} - {row['url']}")
+    return "\n".join(lines)
 
 
 def _pw_tabs(manager, action: str, **kwargs) -> str:
@@ -281,6 +300,308 @@ def _pw_tabs(manager, action: str, **kwargs) -> str:
 
 def _is_tool_error(text: str) -> bool:
     return text.startswith(("Error:", "MCP tool", "The '"))
+
+
+# ── Playwright-mode page helpers ────────────────────────────────────────────
+# Everything below drives the Playwright-controlled tab itself, so the result
+# never depends on which OS window happens to be in the foreground.
+
+_ELEMENT_RE = re.compile(
+    r"^\s*-\s+([A-Za-z]+)(?:\s+\"([^\"]*)\")?(.*?)\[ref=(e\d+)\](.*)$", re.MULTILINE
+)
+_EDITABLE_ROLES = {"textbox", "searchbox", "combobox"}
+_CLICK_ROLES = {
+    "link", "button", "menuitem", "menuitemcheckbox", "menuitemradio", "tab",
+    "option", "checkbox", "radio", "switch", "combobox",
+}
+_EDITABLE_FIND = {
+    "regex": "/textbox|searchbox|combobox|editable|contenteditable/i",
+    "maxResults": 8,
+}
+_PAGE_TEXT_JS = (
+    "((document.querySelector('main') && document.querySelector('main').innerText.trim()) "
+    "|| document.body.innerText)"
+)
+
+
+def _pw_elements(text: str) -> list[dict]:
+    """Parse accessibility snapshot/find lines into {role, name, ref, flags}."""
+    rows: list[dict] = []
+    for match in _ELEMENT_RE.finditer(text or ""):
+        rows.append(
+            {
+                "role": match.group(1).lower(),
+                "name": (match.group(2) or "").strip(),
+                "ref": match.group(4),
+                "flags": (match.group(3) or "") + " " + (match.group(5) or ""),
+            }
+        )
+    return rows
+
+
+def _pw_internal(manager, tool: str, arguments: dict, timeout: float = 30.0) -> str:
+    helper = getattr(manager, "call_internal_tool", None)
+    if helper is None:
+        return ""
+    return str(helper("playwright", tool, arguments, timeout=timeout) or "")
+
+
+def _pw_eval(manager, expression: str, timeout: float = 30.0) -> str:
+    """Run a fixed expression in the Playwright tab and return its value text."""
+    raw = _pw_internal(
+        manager, "browser_evaluate", {"function": f"() => ({expression})"}, timeout=timeout
+    )
+    if not raw:
+        return "Page scripting is not available on this Playwright server."
+    if _is_tool_error(raw):
+        return raw
+    match = re.search(r"### Result\s*\n(.*?)(?:\n### |\Z)", raw, re.DOTALL)
+    value = (match.group(1) if match else raw).strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    return str(value)
+
+
+def _pw_editable(manager) -> tuple[str, str]:
+    """(ref, label) of the page's editable input; ('', reason) if none."""
+    raw = str(
+        manager.call_tool("mcp__playwright__browser_find", _EDITABLE_FIND, timeout=45.0) or ""
+    )
+    if _is_tool_error(raw):
+        return "", raw
+    rows = [r for r in _pw_elements(raw) if r["role"] in _EDITABLE_ROLES]
+    if not rows:
+        snap = str(
+            manager.call_tool(
+                "mcp__playwright__browser_snapshot", {"depth": 14}, timeout=45.0
+            )
+            or ""
+        )
+        if not _is_tool_error(snap):
+            rows = [r for r in _pw_elements(snap) if r["role"] in _EDITABLE_ROLES]
+    if not rows:
+        return "", (
+            "No editable input was found on the Playwright page. Open the site or "
+            "use browser_snapshot / browser_find to find the input's ref, then call "
+            "browser_type(target=<ref>, text=...)."
+        )
+    chosen = next((r for r in rows if "[active]" in r["flags"]), None)
+    if chosen is None:
+        chosen = next((r for r in rows if r["name"]), rows[0])
+    return chosen["ref"], chosen["name"] or chosen["role"]
+
+
+def _pw_click_text(manager, needle: str) -> str:
+    """Click the best matching link/button by its visible text via Playwright."""
+    raw = str(
+        manager.call_tool(
+            "mcp__playwright__browser_find",
+            {"text": needle, "maxResults": 6},
+            timeout=45.0,
+        )
+        or ""
+    )
+    if _is_tool_error(raw):
+        return raw
+    if "No matches found" in raw or not raw.strip():
+        return f"I could not find '{needle}' on the page."
+    rows = [r for r in _pw_elements(raw) if r["name"]]
+    low = needle.lower()
+    named = [r for r in rows if low in r["name"].lower()]
+    pool = named or rows
+    if not pool:
+        return f"I found '{needle}' in the page markup but not as a clickable element."
+    clickable = [r for r in pool if r["role"] in _CLICK_ROLES]
+    candidates = clickable or pool
+
+    def rank(row: dict) -> tuple:
+        name = row["name"].lower()
+        return (name != low, row["role"] not in _CLICK_ROLES, len(row["name"]))
+
+    chosen = min(candidates, key=rank)
+    out = str(
+        manager.call_tool(
+            "mcp__playwright__browser_click",
+            {"target": chosen["ref"], "element": chosen["name"]},
+            timeout=45.0,
+        )
+        or ""
+    )
+    if _is_tool_error(out):
+        return out
+    return f"Clicked '{chosen['name']}' on the Playwright page."
+
+
+def _pw_scroll(manager, direction: str) -> str:
+    if direction in ("top", "home"):
+        expr = "window.scrollTo(0, 0), 'top'"
+    elif direction in ("bottom", "end"):
+        expr = (
+            "window.scrollTo(0, Math.max(document.documentElement.scrollHeight, "
+            "document.body ? document.body.scrollHeight : 0)), 'bottom'"
+        )
+    elif direction == "up":
+        expr = "window.scrollBy(0, -Math.round(window.innerHeight * 0.85)), 'up'"
+    else:
+        expr = "window.scrollBy(0, Math.round(window.innerHeight * 0.85)), 'down'"
+    out = _pw_eval(manager, expr)
+    if _is_tool_error(out):
+        return out
+    return f"Scrolled {direction} in the Playwright tab."
+
+
+def _pw_page_text(manager) -> tuple[str, str]:
+    """(visible main text, error) from the Playwright tab."""
+    text = _pw_eval(manager, _PAGE_TEXT_JS, timeout=45.0)
+    if _is_tool_error(text) or text.startswith("Page scripting is not available"):
+        return "", text
+    text = (text or "").strip()
+    if not text:
+        return "", "The Playwright page has no readable text yet."
+    return text, ""
+
+
+def _set_clipboard(value: str) -> str:
+    try:
+        import tkinter as tk
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(value)
+            root.update()
+        finally:
+            root.destroy()
+        return ""
+    except Exception:
+        try:
+            import pyperclip
+
+            pyperclip.copy(value)
+            return ""
+        except Exception as exc:
+            return str(exc)
+
+
+def _browser_control_playwright(action: str, parameters: dict, manager) -> str | None:
+    """Handle actions that live entirely in the Playwright tab.
+
+    Returns None when the action is not one of these (the caller keeps the
+    normal OS-level path). Using Playwright for scroll/screenshot/type/click
+    removes the old split-brain where navigation went to the Playwright tab
+    but typing/scrolling went to whatever Chrome window was in front.
+    """
+    text = str(parameters.get("text") or "").strip()
+    description = str(parameters.get("description") or "").strip()
+    direction = str(parameters.get("direction") or "down").lower()
+
+    if action == "scroll":
+        return _pw_scroll(manager, direction)
+
+    if action in ("type", "fill"):
+        value = text or str(parameters.get("query") or "").strip()
+        if not value:
+            return "What should I type?"
+        ref, label = _pw_editable(manager)
+        if not ref:
+            return label
+        submit = bool(parameters.get("submit"))
+        out = str(
+            manager.call_tool(
+                "mcp__playwright__browser_type",
+                {"target": ref, "text": value, "submit": submit},
+                timeout=60.0,
+            )
+            or ""
+        )
+        if _is_tool_error(out):
+            return out
+        if submit:
+            return f"Typed '{value}' into the page input ({label}) and pressed Enter."
+        return (
+            f"Typed '{value}' into the page input ({label}). Not submitted yet - "
+            "use browser_control(action=type, submit=true), the Send button or "
+            "browser_press_key('Enter') to submit."
+        )
+
+    if action in ("open_link", "click"):
+        needle = text or description or str(parameters.get("query") or "").strip()
+        if not needle:
+            return "Which link or button should I click?"
+        return _pw_click_text(manager, needle)
+
+    if action == "screenshot":
+        result = str(
+            manager.call_tool(
+                "mcp__playwright__browser_take_screenshot",
+                {"scale": "css"},
+                timeout=45.0,
+            )
+            or ""
+        )
+        if _is_tool_error(result):
+            return result
+        saved = ""
+        match = re.search(r"\]\(([^)]+\.(?:png|jpe?g|webp))\)", result)
+        if match:
+            path = Path(match.group(1))
+            if not path.is_absolute():
+                base = Path(getattr(manager, "base_dir", Path.cwd()) or Path.cwd())
+                path = (base / path).resolve()
+            saved = str(path)
+        return (
+            f"Saved a Playwright screenshot to {saved}."
+            if saved
+            else "Saved a Playwright screenshot of the page."
+        )
+
+    if action == "page_text":
+        page_text, err = _pw_page_text(manager)
+        if err:
+            return err
+        limit = 8_000
+        if len(page_text) > limit:
+            page_text = page_text[:limit] + "\n…(page text truncated)"
+        return "Page text:\n" + page_text
+
+    if action == "copy":
+        value = text
+        if not value:
+            value, err = _pw_page_text(manager)
+            if err:
+                return err
+        err = _set_clipboard(value)
+        if err:
+            return f"I could not copy the text to the clipboard: {err}"
+        return (
+            f"Copied {len(value)} characters of page text to the clipboard. "
+            "Switch to the app (e.g. Notepad), press Ctrl+A, Backspace, then Ctrl+V."
+        )
+
+    if action == "back":
+        return str(
+            manager.call_tool("mcp__playwright__browser_navigate_back", {}, timeout=45.0)
+            or ""
+        )
+
+    if action in ("refresh", "reload"):
+        url = _pw_eval(manager, "location.href")
+        if not url or _is_tool_error(url) or not url.startswith(("http://", "https://")):
+            return "I could not read the current page URL to refresh it."
+        return str(
+            manager.call_tool("mcp__playwright__browser_navigate", {"url": url}, timeout=60.0)
+            or ""
+        )
+
+    if action == "forward":
+        out = _pw_eval(manager, "(history.forward(), 'forward')")
+        if _is_tool_error(out):
+            return out
+        return "Went forward in the Playwright tab's history."
+
+    return None
 
 
 def browser_control(parameters: dict, player=None, session_memory=None) -> str:
@@ -295,6 +616,12 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
     direction = str(parameters.get("direction") or "down").lower()
 
     try:
+        manager = _playwright_manager()
+        if manager is not None:
+            handled = _browser_control_playwright(action, parameters, manager)
+            if handled is not None:
+                return handled
+
         if action in ("navigate", "go", "open"):
             target = _url(url or query)
             if _already_opened(target):
@@ -365,13 +692,7 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                         "No Playwright tabs are open right now. "
                         "Use browser_control(action=navigate, url=<site>) to open one."
                     )
-                lines = [
-                    "Playwright-controlled tabs (use the number or a title with switch_tab):"
-                ]
-                for row in rows:
-                    current = " (current)" if row["current"] else ""
-                    lines.append(f"{row['index']}.{current} {row['title']} - {row['url']}")
-                return "\n".join(lines)
+                return _tab_list_text(rows)
             if not _focus_browser():
                 return "No browser window is open."
             gui = _gui()
@@ -413,22 +734,34 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                     out = _pw_tabs(manager, "select", index=match["index"])
                     if _is_tool_error(out):
                         return out
-                    return f"Switched to tab {match['index']}: {match['title']}."
+                    fresh = _pw_tabs(manager, "list")
+                    note = (
+                        "\n" + _tab_list_text(_parse_tabs(fresh))
+                        if not _is_tool_error(fresh) and fresh
+                        else ""
+                    )
+                    return f"Switched to tab {match['index']}: {match['title']}.{note}"
                 if not rows:
                     return "No Playwright tabs are open. Nothing was closed."
                 if tab:
                     match = _tab_match(rows, tab)
                     if match is None:
                         return (
-                            f"I could not find a Playwright tab matching '{tab}'. "
-                            "Nothing was closed."
+                            f"No Playwright tab matches '{tab}' in the current list. "
+                            "Nothing was closed.\n" + _tab_list_text(rows)
                         )
                 else:
                     match = next((r for r in rows if r["current"]), rows[0])
                 out = _pw_tabs(manager, "close", index=match["index"])
                 if _is_tool_error(out):
                     return out
-                return f"Closed tab {match['index']}: {match['title']}."
+                fresh = _pw_tabs(manager, "list")
+                remaining = _parse_tabs(fresh) if not _is_tool_error(fresh) else []
+                return (
+                    f"Closed tab {match['index']}: {match['title']}.\n"
+                    "Tab numbers changed after closing - use this fresh list:\n"
+                    + _tab_list_text(remaining)
+                )
             if not _focus_browser():
                 return "No browser window is open."
             gui = _gui()
@@ -550,25 +883,32 @@ def _find_text(needle: str):
 TOOL = {
     "name": "browser_control",
     "description": (
-        "Controls the web browser for navigation and window-level work: "
-        "navigate, new_tab, search, youtube, list_tabs, switch_tab, close_tab, "
-        "scroll, back, forward, refresh, screenshot, close, maximize. When "
-        "Playwright MCP is connected, navigate/new_tab/search/youtube open in the "
-        "same Chrome tab that the mcp__playwright__browser_* tools control, and "
-        "list_tabs/switch_tab/close_tab operate on those Playwright-controlled "
-        "tabs only. A site already open in a Playwright tab is reused (switched "
-        "to) instead of opened again. A blank/about:blank snapshot means no page "
-        "is open in the Playwright tab: call browser_control(action=navigate, "
-        "url=...) instead of switch_tab. To go to a site the user has open in "
-        "another Chrome tab, navigate to that site's URL in the Playwright tab "
-        "(same profile, same logins). One request needs only one navigate call. "
-        "Use new_tab only when the user explicitly asks for a new tab; never "
-        "open sites the user did not ask for. For in-page DOM work (type in a "
-        "chat box, click a button, fill a form, read the page) use the "
-        "mcp__playwright__browser_* tools: snapshot first; if the snapshot is "
-        "truncated or the input box is not visible, use browser_find and pass "
-        "the ref it returns to browser_type or browser_click - never type "
-        "blindly with computer_control."
+        "Controls the web browser: navigate, new_tab, search, youtube, "
+        "list_tabs, switch_tab, close_tab, scroll, type, click/open_link, "
+        "screenshot, page_text, copy, back, forward, refresh, close, maximize. "
+        "It works in two modes. In normal mode (no mcp__playwright__browser_* "
+        "tools in your tool list) every action drives the visible Chrome window "
+        "directly: navigate/search/youtube open the site, then scroll, type, "
+        "click by visible text and screenshot act on that same window. In "
+        "Playwright mode (mcp__playwright__browser_* tools are available) every "
+        "action is Playwright-backed on the same tab those tools control: "
+        "navigate/new_tab/search/youtube/list_tabs/switch_tab/close_tab, scroll, "
+        "type (finds the editable input itself; pass submit=true to press "
+        "Enter), click by visible text, screenshot, back, forward, refresh, "
+        "page_text (read the visible page text), and copy (copies the page text "
+        "to the clipboard - use this to copy a chat answer/script for Notepad, "
+        "then paste; do not copy via keyboard across windows). An already-open "
+        "site in a Playwright tab is reused (switched to) instead of opened "
+        "again, including aliases like chat.openai.com/chatgpt.com. A blank or "
+        "about:blank snapshot means no page is open: call "
+        "browser_control(action=navigate, url=...) instead of switch_tab. One "
+        "request needs only one navigate call; use new_tab only when the user "
+        "explicitly asks for a new tab; never open sites the user did not ask "
+        "for. For exact DOM work in Playwright mode (chat input ref, specific "
+        "buttons/links, forms) use mcp__playwright__browser_snapshot first; if "
+        "the snapshot is truncated or the input is not visible, call "
+        "mcp__playwright__browser_find (text or regex) and pass the ref it "
+        "returns to browser_type or browser_click."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -583,6 +923,11 @@ TOOL = {
             "clicks": {"type": "INTEGER", "description": "1 or 2."},
             "tab": {"type": "STRING", "description": "Tab number or title fragment."},
             "direction": {"type": "STRING", "description": "down | up | top | bottom"},
+            "submit": {
+                "type": "BOOLEAN",
+                "description": "For type: press Enter after typing (submit).",
+            },
+            "tab": {"type": "STRING", "description": "Tab number from the last list, or title fragment."},
         },
         "required": ["action"],
     },

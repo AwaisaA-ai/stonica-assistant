@@ -46,9 +46,11 @@ tool explicitly opens.
 
 **Web & projects**
 - Grounded web search (news, research, price, compare)
-- Browser control: navigate, tabs, scroll, click by visible text
-- DOM-level browser automation through Playwright MCP in your own Chrome:
-  click/fill/select by element ref, snapshots, forms - with an allowlist
+- Browser control drives your visible Chrome window directly: navigate,
+  search, YouTube, tabs, scroll, type, click by visible text, screenshot
+- Optional DOM-level browser automation (Playwright MCP, opt-in) in your own
+  Chrome: snapshot/find, click/fill/select by element ref, forms - with an
+  allowlist; copy page text to the clipboard for Notepad etc.
 - Staged project workflow: `project_plan → project_build → run_tests →
   project_fix → project_verify`
 - Website builder: plans pages, sections, a design system and real copy, then
@@ -220,31 +222,54 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 `list_notes`, `delete_note`, `recall_memory`, `undo`, `screen_process`,
 `close_camera`, `system_status`, `manage_monitor`, `shutdown_stonica`.
 
-### Browser automation (Playwright MCP)
+### Browser automation
 
-`browser_control` handles navigation and window-level work. In-page work
-(clicking a named link or button, typing in a chat box, filling a form,
-selecting an option, reading a page) goes through the bundled Playwright MCP
-server, which drives your own Chrome so existing logins already work. When
-Playwright is connected, `browser_control` navigation delegates to the
-Playwright tab, so opening a site and then snapshotting/clicking it uses one
-tab instead of two. A site that is already open in a Playwright tab is reused
-(switched to) instead of opened again - including redirect aliases such as
-`chat.openai.com`/`chatgpt.com` and same-site pages - and the session refuses
-to grow past eight Playwright tabs. Playwright controls its own tab in the
-"Stonica" group: your other open Chrome tabs are not part of the session, so
-"go to that site" opens the site in the Playwright tab (same profile, same
-logins), and `list_tabs` / `switch_tab` / `close_tab` apply to the
-Playwright-controlled tabs. If a snapshot shows `about:blank`, the fix is a
-`browser_control(action=navigate, url=...)` call, not switching Chrome tabs.
+`browser_control` is the single entry point for browser work and has two modes.
+
+**Normal mode (default).** `browser_control` drives the visible Chrome/Edge
+window directly: `navigate`/`new_tab`/`search`/`youtube` open the site, and
+`scroll`/`type`/`click`/`screenshot`/tab actions act on that same window, so
+what Stonica does is always what you see. `computer_control` is for other apps
+(Notepad, Explorer), not web pages.
+
+**Playwright mode (opt-in).** Install the bundled Playwright MCP server when
+you want DOM-level automation. In this mode `browser_control` and the
+`mcp__playwright__browser_*` tools act on the Playwright-controlled tab in your
+own Chrome profile, so existing logins already work:
+
+- Every `browser_control` action is Playwright-backed: navigate, new_tab,
+  search, youtube, tabs, `scroll`, `type` (finds the editable input itself;
+  `submit=true` presses Enter), `click` by visible text, `screenshot`, `back`,
+  `forward`, `refresh`, `page_text` (read visible page text) and `copy`
+  (copies the page text to the clipboard, ready to paste into Notepad).
+  Typing, scrolling or screenshots therefore never go to a different OS window.
+- For exact DOM work use `browser_snapshot` first; when a snapshot is truncated
+  or the input is missing, `browser_find` (text or regex) returns the element's
+  `ref`, which is passed to `browser_type` / `browser_click` /
+  `browser_select_option` / `browser_fill_form`. A chat send is
+  `browser_type(..., submit=true)` or clicking Send / pressing Enter, verified
+  with another snapshot.
+- While a browser window is in front, `computer_control` type/click/scroll/key
+  is forwarded to the Playwright page; for other apps it stays normal
+  keyboard/mouse control.
+- A site already open in a Playwright tab is reused instead of duplicated
+  (including redirect aliases such as `chat.openai.com`/`chatgpt.com` and
+  same-site pages), and the session caps at eight Playwright tabs. Playwright
+  controls its own tab in the "Stonica" group; `list_tabs` / `switch_tab` /
+  `close_tab` apply to those tabs, and a close returns the fresh tab list so
+  stale numbers are not reused. If a snapshot shows `about:blank`, the fix is
+  `browser_control(action=navigate, url=...)`, not switching Chrome tabs.
 
 Snapshot and `browser_find` results get a larger budget than other tool output
 (32k/16k) and, if a huge page must still be shortened, keep both the head and
 the tail of the accessibility tree - the main chat content and input box live
 at the end, so they are no longer cut off.
 
+Setup (only when you enable Playwright mode - it is off by default):
+
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
-   in Chrome.
+   in Chrome and set `"enabled": true` under the `playwright` entry in
+   `config/mcp_servers.json`.
 2. Start Stonica. Stonica finds the Chrome/Edge profile that actually has the
    extension (the last-used profile, e.g. `Profile 5`, not only `Default`) and
    passes `--profile-dir-name` to the server, so the "Playwright Extension not
@@ -258,18 +283,12 @@ at the end, so they are no longer cut off.
 4. The server runs as the `playwright` entry in `config/mcp_servers.json`
    (`--extension --browser chrome`), with a narrow allowlist: snapshot, find,
    click, type, fill form, select option, press key, hover, tabs, navigate,
-   screenshot. Code execution, cookie/storage writes, uploads and browser close
-   are not exposed.
+   screenshot, wait. Code execution, cookie/storage writes, uploads and browser
+   close are not exposed. `browser_control` uses an internal fixed
+   `browser_evaluate` helper only for scrolling and reading page text.
 
-The model is told to snapshot first and use the element refs from the snapshot;
-when a snapshot is truncated or the input box is missing, it uses
-`browser_find` to locate the element and its `ref`, then `browser_type` /
-`browser_click` on that exact ref (a chat send is `browser_type(...,
-submit=true)` or clicking Send / pressing Enter, verified with another
-snapshot). `computer_control` is only a fallback when Playwright is
-unavailable, never blind typing on a web page. It confirms before submitting a
-form, sending a message or buying anything unless the user already explicitly
-asked for that action.
+It confirms before submitting a form, sending a message or buying anything
+unless the user already explicitly asked for that action.
 
 ---
 

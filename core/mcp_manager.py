@@ -261,13 +261,19 @@ _DEFAULT_CONFIG: dict[str, Any] = {
             "env": {},
         },
         "playwright": {
-            "enabled": True,
+            # Opt-in. The normal browser_control path drives the visible Chrome
+            # window directly and handles everyday use; the Playwright
+            # extension adds DOM-level tools, enable it in config/mcp_servers.json
+            # when you want that mode.
+            "enabled": False,
             "read_only": False,
             "command": "npx.cmd",
             # Extension mode drives the user's own Chrome tab group, so their
             # existing logins (Gmail, portals, dashboards) just work. Narrow
-            # allowlist: DOM navigation/form tools only - no code execution,
-            # no cookie/storage writes, no file uploads, no browser close.
+            # allowlist: DOM navigation/form tools only - no code execution
+            # exposed to the model, no cookie/storage writes, no file uploads,
+            # no browser close. browser_control uses an internal fixed
+            # browser_evaluate helper for scrolling and page text.
             "args": [
                 "-y",
                 "@playwright/mcp@latest",
@@ -333,6 +339,18 @@ def _deep_merge(base: dict, incoming: dict) -> dict:
 def _safe_token(value: str) -> str:
     text = _NAME_SAFE.sub("_", (value or "").strip())
     return re.sub(r"_{2,}", "_", text).strip("_") or "server"
+
+
+def _alias_tool_name(name: str) -> str:
+    """Repair the doubled separator the model sometimes invents.
+
+    ``mcp__playwright__browser__snapshot`` -> ``mcp__playwright__browser_snapshot``.
+    """
+    text = str(name or "").strip()
+    parts = text.split("__")
+    if len(parts) == 4 and parts[0] == "mcp" and all(parts[1:]):
+        return f"mcp__{parts[1]}__{parts[2]}_{parts[3]}"
+    return text
 
 
 def _gemini_name(server: str, tool: str) -> str:
@@ -861,6 +879,11 @@ class McpManager:
         model. Never raises: failures come back as a readable message."""
         with self._lock:
             entry = self._tool_map.get(full_name)
+            if entry is None:
+                fixed = _alias_tool_name(full_name)
+                if fixed != full_name:
+                    full_name = fixed
+                    entry = self._tool_map.get(full_name)
         if entry is None:
             return f"Unknown MCP tool: {full_name}"
         state, original = entry
@@ -878,6 +901,65 @@ class McpManager:
 
         future = asyncio.run_coroutine_threadsafe(
             self._call_async(state, original, dict(arguments or {})), self._loop
+        )
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            return f"MCP tool '{original}' timed out after {timeout:.0f}s."
+        except Exception as exc:
+            self._log(f"{state.name}/{original} failed: {exc}")
+            return f"MCP tool '{original}' failed: {exc}"
+
+    def call_internal_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: dict | None = None,
+        timeout: float = 30.0,
+    ) -> str:
+        """Call a server tool that is deliberately NOT shown to the model.
+
+        Built-in actions (browser_control) use this for fixed helper calls on
+        the same live connection - e.g. Playwright's browser_evaluate to scroll
+        the Playwright tab or read its text. The allowlist still decides what
+        the model can call; helpers only bypass ``allow_tools``, never
+        ``read_only`` or ``exclude_tools``.
+        """
+        with self._lock:
+            state = self._servers.get(server)
+            original = ""
+            if state is not None:
+                original = next(
+                    (
+                        str(getattr(t, "name", "") or "")
+                        for t in state.tools
+                        if str(getattr(t, "name", "") or "") == tool
+                    ),
+                    "",
+                )
+        if state is None or not original:
+            return f"Unknown MCP tool: {server}/{tool}"
+        config = getattr(state, "config", None) or {}
+        excluded = config.get("exclude_tools") or []
+        if isinstance(excluded, str):
+            excluded = [excluded]
+        if original.lower() in {
+            str(x).strip().lower() for x in excluded if str(x).strip()
+        }:
+            return f"MCP tool '{original}' is not enabled for this server."
+        if state.read_only and self._looks_writeful(original):
+            return (
+                f"MCP tool '{original}' is a write action and this server is "
+                f"read-only. Refusing to run it."
+            )
+        if state.session is None or self._loop is None:
+            return f"The '{state.name}' MCP server is not connected" + (
+                f": {state.error}" if state.error else "."
+            )
+        future = asyncio.run_coroutine_threadsafe(
+            self._call_async(state, original, dict(arguments or {})),
+            self._loop,
         )
         try:
             return future.result(timeout=timeout)
