@@ -20,6 +20,7 @@ import random
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -78,26 +79,26 @@ from memory import config_manager as cfg
 
 
 class C:
-    BG = "#070503"
-    PANEL = "#120d07"
-    PANEL2 = "#181109"
-    BORDER = "#362714"
-    BORDER_B = "#5c4220"
-    BORDER_A = "#453117"
-    PRI = "#e5b654"
-    PRI_DIM = "#7a5d1d"
-    PRI_GHO = "#221a0b"
-    ACC = "#d4642a"
-    ACC2 = "#f5dfa0"
-    GREEN = "#62d695"
+    BG = "#070a10"
+    PANEL = "#0c121b"
+    PANEL2 = "#101926"
+    BORDER = "#3fd8f0"
+    BORDER_B = "#3fd8f0"
+    BORDER_A = "#3fd8f0"
+    PRI = "#3fd8f0"
+    PRI_DIM = "#3fd8f0"
+    PRI_GHO = "#3fd8f0"
+    ACC = "#00ffd5"
+    ACC2 = "#e6f6fa"
+    GREEN = "#4be39b"
     GREEN_D = "#2e9458"
-    RED = "#e65a4e"
-    TEXT = "#f0e4c2"
-    TEXT_DIM = "#8d7b52"
-    TEXT_MED = "#c7b478"
-    WHITE = "#faf2da"
-    DARK = "#0c0803"
-    BAR_BG = "#150f05"
+    RED = "#f05a65"
+    TEXT = "#e6f6fa"
+    TEXT_DIM = "#5d808c"
+    TEXT_MED = "#9cc4d1"
+    WHITE = "#e6f6fa"
+    DARK = "#070a10"
+    BAR_BG = "#050b11"
 
 
 class _UiSoundFilter(QObject):
@@ -122,9 +123,20 @@ _HUE_LINKED = (
 _PALETTE_DEFAULTS = {k: getattr(C, k) for k in _HUE_LINKED}
 DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
 
+# Entries used as translucent surfaces and edges. Qt's colour format is
+# #AARRGGBB, so the alpha goes first; keeping them translucent is what makes
+# the HUD panels read as glass instead of solid blocks of accent colour.
+_PALETTE_ALPHA = {
+    "BORDER": 0.18,
+    "BORDER_B": 0.48,
+    "BORDER_A": 0.35,
+    "PRI_DIM": 0.55,
+    "PRI_GHO": 0.12,
+}
+
 UI_THEMES = [
-    {"name": "EMBER", "accent": "#e5b654"},
     {"name": "CYAN", "accent": "#3fd8f0"},
+    {"name": "EMBER", "accent": "#e5b654"},
     {"name": "COBALT", "accent": "#4fa3e3"},
     {"name": "VIOLET", "accent": "#9a6cf5"},
     {"name": "MINT", "accent": "#57c98f"},
@@ -160,7 +172,13 @@ def apply_ui_accent(accent_hex: str) -> bool:
         if grey:
             s *= 0.15
         r, g, b = colorsys.hsv_to_rgb((h + dh) % 1.0, s, v)
-        setattr(C, key, f"#{int(r*255+0.5):02x}{int(g*255+0.5):02x}{int(b*255+0.5):02x}")
+        alpha = _PALETTE_ALPHA.get(key)
+        prefix = f"{int(alpha * 255 + 0.5):02x}" if alpha else ""
+        setattr(
+            C,
+            key,
+            f"#{prefix}{int(r*255+0.5):02x}{int(g*255+0.5):02x}{int(b*255+0.5):02x}",
+        )
     return True
 
 
@@ -888,6 +906,53 @@ class HudCanvas(QWidget):
 # ── Small widgets ────────────────────────────────────────────────────────────
 
 
+class HologramWidget(QWidget):
+    # Isometric hologram stack, painted (mirrors the mockup's SVG graphic).
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(110, 90)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        cx = w / 2.0
+
+        def layer(top: float, half_w: float, fill: int, line: int, width: float):
+            poly = QPolygonF(
+                [
+                    QPointF(cx, h * top - h * 0.10),
+                    QPointF(cx - half_w, h * top),
+                    QPointF(cx, h * top + h * 0.10),
+                    QPointF(cx + half_w, h * top),
+                ]
+            )
+            p.setPen(QPen(qcol(C.PRI, line), width))
+            p.setBrush(qcol(C.PRI, fill))
+            p.drawPolygon(poly)
+
+        layer(0.72, w * 0.38, 26, 140, 1.2)
+        layer(0.53, w * 0.38, 40, 190, 1.2)
+        layer(0.34, w * 0.34, 58, 235, 1.4)
+
+        # Glowing bars on the top layer.
+        for x, top, height, color, alpha in (
+            (cx - 14, 0.30, 0.13, C.PRI, 210),
+            (cx - 3, 0.24, 0.19, C.WHITE, 200),
+            (cx + 8, 0.27, 0.15, C.ACC, 190),
+        ):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcol(color, alpha))
+            p.drawRect(QRectF(x, h * top, 4.0, h * height))
+
+        # Dashed projection lines between the layers.
+        p.setPen(QPen(qcol(C.PRI, 70), 1, Qt.PenStyle.DashLine))
+        p.drawLine(QPointF(cx - w * 0.38, h * 0.72), QPointF(cx - w * 0.34, h * 0.34))
+        p.drawLine(QPointF(cx + w * 0.38, h * 0.72), QPointF(cx + w * 0.34, h * 0.34))
+        p.end()
+
+
 class MetricBar(QWidget):
     def __init__(self, label: str, color: str = C.PRI, parent=None):
         super().__init__(parent)
@@ -907,10 +972,10 @@ class MetricBar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setPen(QPen(qcol(C.TEXT_DIM, 200)))
         p.setFont(QFont("Segoe UI", 8))
-        p.drawText(QRectF(0, 0, self.width() * 0.6, 12), Qt.AlignmentFlag.AlignLeft, self.label)
+        p.drawText(QRectF(0, 0, self.width() * 0.5, 12), Qt.AlignmentFlag.AlignLeft, self.label)
         p.setPen(QPen(qcol(C.TEXT, 220)))
         p.drawText(
-            QRectF(self.width() * 0.4, 0, self.width() * 0.6, 12),
+            QRectF(self.width() * 0.5, 0, self.width() * 0.5, 12),
             Qt.AlignmentFlag.AlignRight,
             self.text,
         )
@@ -2472,6 +2537,8 @@ class CursorReticle(QWidget):
 
 
 class MainWindow(QMainWindow):
+    _NOTES_FILE = Path(__file__).resolve().parent / "data" / "ui_notes.json"
+
     # Queued signals keep worker threads (tools, audio) off the Qt widgets.
     _log_sig = pyqtSignal(str)
     _content_sig = pyqtSignal(str, str)
@@ -2558,9 +2625,9 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(10, 10, 10, 10)
         body.setSpacing(10)
-        body.addWidget(self._build_left_panel(), 0)
-        body.addWidget(self._build_centre(), 1)
-        body.addWidget(self._build_right_panel(), 0)
+        body.addWidget(self._build_left_panel(), 3)
+        body.addWidget(self._build_centre(), 5)
+        body.addWidget(self._build_right_panel(), 4)
         outer.addLayout(body, 1)
 
         outer.addWidget(self._build_footer())
@@ -2572,66 +2639,156 @@ class MainWindow(QMainWindow):
 
     def _build_header(self) -> QWidget:
         bar = QWidget()
-        bar.setFixedHeight(58)
-        bar.setStyleSheet(f"background:{C.PANEL}; border-bottom:1px solid {C.BORDER};")
+        bar.setFixedHeight(48)
+        bar.setStyleSheet(
+            f"background:rgba(5, 11, 17, 0.92); border-bottom:1px solid {C.BORDER};"
+        )
         row = QHBoxLayout(bar)
-        row.setContentsMargins(18, 0, 14, 0)
-        row.setSpacing(8)
+        row.setContentsMargins(12, 0, 10, 0)
+        row.setSpacing(6)
+
+        # ── Left: pulse dot + name + status + version + nav ──────────────────
+        left = QHBoxLayout()
+        left.setSpacing(8)
+        left.setContentsMargins(0, 0, 0, 0)
 
         self.status_dot = PulseDot()
-        row.addWidget(self.status_dot)
-        self.name_label = QLabel(self.assistant_name.upper())
+        self.status_dot.setFixedSize(8, 8)
+        left.addWidget(self.status_dot)
+
+        self.name_label = QLabel("STONICA")
         self.name_label.setStyleSheet(
-            f"color:{C.TEXT}; font-family:'Orbitron','Segoe UI'; font-size:15px;"
-            f"letter-spacing:4px; font-weight:600;"
+            f"color:{C.TEXT}; font-family:'Orbitron','Segoe UI'; font-size:12px;"
+            f"letter-spacing:0.2em; font-weight:600;"
         )
-        glow = QGraphicsDropShadowEffect(self.name_label)
-        glow.setBlurRadius(12)
-        glow.setOffset(0, 0)
-        glow.setColor(qcol(C.PRI, 110))
-        self.name_label.setGraphicsEffect(glow)
-        row.addWidget(self.name_label)
+        left.addWidget(self.name_label)
 
         self.status_word = QLabel("// ONLINE")
         self.status_word.setStyleSheet(
             f"color:{C.TEXT_DIM}; font-family:'JetBrains Mono','Consolas';"
-            f"font-size:11px; letter-spacing:1.5px; font-weight:300;"
+            f"font-size:10px; letter-spacing:1px; font-weight:300;"
         )
-        row.addWidget(self.status_word)
+        left.addWidget(self.status_word)
 
-        self.tool_badge = QPushButton("— TOOLS >")
-        self.tool_badge.setToolTip("Open the toolkit: every live capability")
-        self.tool_badge.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tool_badge.setStyleSheet(
-            f"background:transparent; color:{C.PRI_DIM}; border:1px solid {C.BORDER};"
-            f"padding:3px 9px; font-size:8px; letter-spacing:2px; border-radius:3px;"
-            f"margin-left:10px;"
+        self.version_pill = QLabel("v3.1.26")
+        self.version_pill.setStyleSheet(
+            f"color:{C.PRI}; border:1px solid {C.BORDER}; background:{C.PRI_GHO};"
+            f"padding:1px 6px; border-radius:3px; font-size:9px;"
         )
-        self.tool_badge.clicked.connect(self._open_tools)
-        row.addWidget(self.tool_badge)
-        row.addStretch(1)
+        left.addWidget(self.version_pill)
 
-        self.clock = QLabel("")
-        self.clock.setStyleSheet(f"color:{C.TEXT_MED}; font-size:11px; letter-spacing:1px;")
-        row.addWidget(self.clock)
+        left.addSpacing(12)
 
-        for text, tip, slot in (
-            ("⚙", "Settings", self._open_settings_menu),
-            ("◈", "Customise", self._open_customize),
-            ("▤", "Memory", self._open_memory),
-            ("◐", "Theme", self._cycle_theme),
-            ("⛶", "Fullscreen", self._toggle_fullscreen),
+        for text, tip in (
+            ("Feedback", "Open the feedback portal"),
+            ("Support", "Open support documentation"),
+            ("Explore", "Open the agent hub"),
         ):
             btn = QPushButton(text)
             btn.setToolTip(tip)
-            btn.setFixedSize(38, 38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
-                f"background:transparent; color:{C.TEXT_MED}; border:none; font-size:22px;"
+                f"background:transparent; color:{C.TEXT_MED}; border:none;"
+                f"font-size:10px; padding:2px 6px; border-radius:3px;"
+            )
+            if text == "Explore":
+                btn.clicked.connect(self._open_tools)
+            elif text == "Feedback":
+                btn.clicked.connect(
+                    lambda: webbrowser.open(
+                        "https://github.com/AwaisaA-ai/stonica-assistant/issues"
+                    )
+                )
+            else:
+                btn.clicked.connect(
+                    lambda: webbrowser.open(
+                        "https://github.com/AwaisaA-ai/stonica-assistant#readme"
+                    )
+                )
+            left.addWidget(btn)
+
+        row.addLayout(left)
+        row.addStretch(1)
+
+        # ── Right: floating mode, awareness, clock, theme, window controls ──
+        right = QHBoxLayout()
+        right.setSpacing(8)
+        right.setContentsMargins(0, 0, 0, 0)
+
+        # Floating mode pill
+        self.float_btn = QPushButton("Floating")
+        self.float_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.float_btn.setStyleSheet(
+            f"background:{C.PANEL2}; color:{C.TEXT_MED}; border:1px solid {C.BORDER};"
+            f"padding:3px 8px; border-radius:4px; font-size:9px;"
+        )
+        self.float_btn.clicked.connect(self._cycle_float_mode)
+        right.addWidget(self.float_btn)
+
+        # Awareness switch
+        aw_row = QHBoxLayout()
+        aw_row.setSpacing(4)
+        aw_row.setContentsMargins(0, 0, 0, 0)
+        aw_label = QLabel("Awareness")
+        aw_label.setStyleSheet(f"color:{C.TEXT_MED}; font-size:9px;")
+        aw_row.addWidget(aw_label)
+        self.aw_switch = QPushButton()
+        self.aw_switch.setCheckable(True)
+        self.aw_switch.setFixedSize(28, 16)
+        self.aw_switch.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.aw_switch.setChecked(cfg.get_brief_enabled())
+        self.aw_switch.setStyleSheet(
+            f"QPushButton {{ background:rgba(255,255,255,0.08); border:1px solid {C.BORDER}; "
+            f"border-radius:8px; padding:0px; }}"
+            f"QPushButton:checked {{ background:{C.PRI}; border-color:{C.PRI}; }}"
+        )
+        self.aw_switch.toggled.connect(self._toggle_awareness)
+        aw_row.addWidget(self.aw_switch)
+        right.addLayout(aw_row)
+
+        # Live clock
+        self.clock = QLabel("00:00:00")
+        self.clock.setStyleSheet(
+            f"color:{C.TEXT_MED}; font-family:'JetBrains Mono','Consolas';"
+            f"font-size:10px; letter-spacing:0.5px; padding:0 6px;"
+        )
+        right.addWidget(self.clock)
+
+        # Theme switcher
+        self.theme_btn = QPushButton("CYAN")
+        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_btn.setStyleSheet(
+            f"background:{C.PRI_GHO}; color:{C.PRI}; border:1px solid {C.BORDER};"
+            f"padding:3px 8px; border-radius:4px; font-size:9px;"
+        )
+        self.theme_btn.clicked.connect(self._cycle_theme)
+        right.addWidget(self.theme_btn)
+
+        # Decorative window controls
+        wc_row = QHBoxLayout()
+        wc_row.setSpacing(2)
+        wc_row.setContentsMargins(6, 0, 0, 0)
+        wc_line = QFrame()
+        wc_line.setFrameShape(QFrame.Shape.VLine)
+        wc_line.setStyleSheet(f"color:{C.BORDER};")
+        wc_row.addWidget(wc_line)
+        for text, tip, slot in (
+            ("—", "Minimize", self.showMinimized),
+            ("□", "Fullscreen", self._toggle_fullscreen),
+            ("×", "Close", self.close),
+        ):
+            btn = QPushButton(text)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(26, 20)
+            btn.setStyleSheet(
+                f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:11px;"
             )
             btn.clicked.connect(slot)
-            row.addWidget(btn)
+            wc_row.addWidget(btn)
+        right.addLayout(wc_row)
 
+        row.addLayout(right)
         return bar
 
     def _panel(self, title: str) -> tuple[QWidget, QVBoxLayout]:
@@ -2650,36 +2807,85 @@ class MainWindow(QMainWindow):
         return frame, layout
 
     def _build_left_panel(self) -> QWidget:
-        frame, layout = self._panel("SYSTEM")
-        frame.setFixedWidth(210)
+        frame = QWidget()
+        frame.setStyleSheet("background:transparent;")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.state_label = QLabel("STANDBY")
-        self.state_label.setStyleSheet(
-            f"color:{C.PRI}; font-family:'Kaushan Script','Segoe Script';"
-            f"font-size:14px; letter-spacing:1px; border:none;"
+        # ── Connected Node Rail ──
+        rail = QWidget()
+        rail.setStyleSheet("background:transparent;")
+        rail_layout = QVBoxLayout(rail)
+        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setSpacing(4)
+        rail_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        node_defs = [
+            ("MEMORY", C.PRI, "●", self._open_memory),
+            ("SKILLS", C.GREEN, "●", self._open_tools),
+            ("CHARACTER", C.RED, "●", self._open_memory),
+            ("SETTINGS", C.TEXT_MED, "●", self._open_settings_menu),
+            ("AGENT HUB", "#c084fc", "●", self._open_tools),
+        ]
+        for i, (name, color, glyph, slot) in enumerate(node_defs):
+            btn = QPushButton(f"{glyph}  {name}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background:rgba(63,216,240,0.08); color:{color}; "
+                f"border:1px solid rgba(63,216,240,0.45); border-radius:6px; "
+                f"padding:6px 8px; font-family:'Orbitron','Segoe UI'; font-size:10px; "
+                f"letter-spacing:0.16em; text-align:left; }}"
+                f"QPushButton:hover {{ filter:brightness(1.18); }}"
+            )
+            btn.clicked.connect(slot)
+            rail_layout.addWidget(btn)
+
+            if i < len(node_defs) - 1:
+                line = QLabel("│")
+                line.setStyleSheet("color:rgba(63,216,240,0.45); font-size:10px;")
+                line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                rail_layout.addWidget(line)
+
+        layout.addWidget(rail)
+
+        # ── System Metrics Strip ──
+        metrics_strip = QFrame()
+        metrics_strip.setStyleSheet(
+            f"background:{C.PANEL}; border:1px solid {C.BORDER}; border-radius:8px;"
         )
-        layout.addWidget(self.state_label)
+        metrics_layout = QGridLayout(metrics_strip)
+        metrics_layout.setContentsMargins(10, 6, 10, 6)
+        metrics_layout.setHorizontalSpacing(14)
+        metrics_layout.setVerticalSpacing(4)
 
         self.metric_cpu = MetricBar("CPU", C.PRI)
         self.metric_ram = MetricBar("RAM", C.GREEN)
         self.metric_gpu = MetricBar("GPU", C.ACC)
         self.metric_temp = MetricBar("TEMP", C.ACC2)
-        for metric in (self.metric_cpu, self.metric_ram, self.metric_gpu, self.metric_temp):
-            layout.addWidget(metric)
+        for index, metric in enumerate(
+            (self.metric_cpu, self.metric_ram, self.metric_gpu, self.metric_temp)
+        ):
+            metrics_layout.addWidget(metric, index // 2, index % 2)
 
-        layout.addSpacing(8)
-        line = QFrame()
-        line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet(f"color:{C.BORDER};")
-        layout.addWidget(line)
+        layout.addWidget(metrics_strip)
 
+        self.state_label = QLabel("STANDBY")
+        self.state_label.setStyleSheet(
+            f"color:{C.PRI}; font-family:'Kaushan Script','Segoe Script';"
+            f"font-size:13px; letter-spacing:1px; border:none;"
+        )
+        layout.addWidget(self.state_label)
+
+        # ── Quick actions ──
         quick_label = QLabel("QUICK ACTIONS")
         quick_label.setStyleSheet(
-            f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:3px; border:none;"
+            f"color:{C.TEXT_DIM}; font-size:8px; letter-spacing:2px; border:none;"
         )
         layout.addWidget(quick_label)
         quick_grid = QGridLayout()
-        quick_grid.setSpacing(6)
+        quick_grid.setSpacing(5)
         for index, (text, command) in enumerate(
             (
                 ("SCREEN LOOK", "look at my screen and describe it"),
@@ -2692,18 +2898,18 @@ class MainWindow(QMainWindow):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
                 f"background:{C.PANEL2}; color:{C.TEXT_MED}; border:1px solid {C.BORDER};"
-                f"padding:7px 6px; font-size:9px; letter-spacing:1px; border-radius:3px;"
+                f"padding:6px 5px; font-size:8px; letter-spacing:1px; border-radius:3px;"
             )
             btn.clicked.connect(lambda _=False, c=command: self._quick(c))
             quick_grid.addWidget(btn, index // 2, index % 2)
         layout.addLayout(quick_grid)
 
-        layout.addSpacing(8)
+        layout.addSpacing(6)
         tool_head = QHBoxLayout()
         tool_head.setSpacing(5)
         tool_label = QLabel("TOOLKIT")
         tool_label.setStyleSheet(
-            f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:3px; border:none;"
+            f"color:{C.TEXT_DIM}; font-size:8px; letter-spacing:2px; border:none;"
         )
         tool_head.addWidget(tool_label)
         tool_head.addStretch(1)
@@ -2723,10 +2929,10 @@ class MainWindow(QMainWindow):
         tool_head.addWidget(tool_open)
         layout.addLayout(tool_head)
 
-        layout.addSpacing(8)
+        layout.addSpacing(6)
         upload_label = QLabel("FILE UPLOAD")
         upload_label.setStyleSheet(
-            f"color:{C.TEXT_DIM}; font-size:9px; letter-spacing:3px; border:none;"
+            f"color:{C.TEXT_DIM}; font-size:8px; letter-spacing:2px; border:none;"
         )
         layout.addWidget(upload_label)
         self.file_drop = FileDropZone()
@@ -2739,6 +2945,7 @@ class MainWindow(QMainWindow):
         self.audio_state.setWordWrap(True)
         self.audio_state.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:8px; border:none;")
         layout.addWidget(self.audio_state)
+
         return frame
 
     def _build_centre(self) -> QWidget:
@@ -2748,17 +2955,185 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
 
-        hud_frame = QWidget()
-        hud_frame.setStyleSheet(
-            f"background:{C.BG}; border:1px solid {C.BORDER}; border-radius:6px;"
+        # ── Core stage (upper) ──
+        core_frame = QFrame()
+        core_frame.setStyleSheet(
+            f"background:{C.BG}; border:1px solid {C.BORDER}; border-radius:10px;"
         )
-        hud_layout = QVBoxLayout(hud_frame)
-        hud_layout.setContentsMargins(0, 0, 0, 0)
+        core_layout = QVBoxLayout(core_frame)
+        core_layout.setContentsMargins(12, 8, 12, 10)
+        core_layout.setSpacing(0)
+
+        # Style switcher pills - only the HUD styles that actually exist.
+        pill_row = QHBoxLayout()
+        pill_row.setContentsMargins(0, 0, 0, 2)
+        pill_row.setSpacing(4)
+        pill_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.core_pills = []
+        for style_name in cfg.HUD_STYLES:
+            pill = QPushButton(style_name.upper())
+            pill.setCursor(Qt.CursorShape.PointingHandCursor)
+            pill.setCheckable(True)
+            pill.setStyleSheet(
+                f"QPushButton {{ background:rgba(255,255,255,0.05); color:{C.TEXT_DIM}; "
+                f"border:1px solid {C.BORDER}; border-radius:12px; padding:3px 10px; "
+                f"font-family:'JetBrains Mono','Consolas'; font-size:9px; }}"
+                f"QPushButton:checked {{ background:{C.PRI_GHO}; color:{C.PRI}; "
+                f"border-color:{C.BORDER}; }}"
+            )
+            pill.clicked.connect(lambda _=False, s=style_name: self._set_core_style(s))
+            self.core_pills.append(pill)
+            pill_row.addWidget(pill)
+        for pill in self.core_pills:
+            pill.setChecked(pill.text().lower() == cfg.get_hud_style())
+        core_layout.addLayout(pill_row)
+
+        # Canvas area - the existing HUD centrepiece, unchanged.
         self.hud = HudCanvas()
         self.hud.assistant_name = self.assistant_name
-        hud_layout.addWidget(self.hud)
-        layout.addWidget(hud_frame, 1)
+        core_layout.addWidget(self.hud, 1)
 
+        layout.addWidget(core_frame, 1)
+
+        # ── Visual Hub (lower) ──
+        vh_frame = QFrame()
+        vh_frame.setStyleSheet(
+            f"background:{C.PANEL}; border:1px solid {C.BORDER}; border-radius:10px;"
+        )
+        vh_layout = QVBoxLayout(vh_frame)
+        vh_layout.setContentsMargins(12, 10, 12, 10)
+        vh_layout.setSpacing(8)
+
+        vh_header = QHBoxLayout()
+        vh_header.setContentsMargins(0, 0, 0, 0)
+        vh_dot = QLabel("●")
+        vh_dot.setStyleSheet(f"color:{C.GREEN}; font-size:8px;")
+        vh_header.addWidget(vh_dot)
+        vh_title = QLabel("VISUAL HUB")
+        vh_title.setStyleSheet(
+            f"color:{C.TEXT}; font-family:'Orbitron','Segoe UI'; font-size:11px;"
+            f"letter-spacing:0.2em; font-weight:600;"
+        )
+        vh_header.addWidget(vh_title)
+        vh_header.addStretch(1)
+        vh_status = QLabel("Ready")
+        vh_status.setStyleSheet(
+            f"color:{C.GREEN}; border:1px solid rgba(75,227,155,0.35); "
+            f"background:rgba(75,227,155,0.1); padding:2px 6px; border-radius:3px; font-size:9px;"
+        )
+        vh_header.addWidget(vh_status)
+        vh_layout.addLayout(vh_header)
+
+        vh_tabs = QHBoxLayout()
+        vh_tabs.setContentsMargins(0, 0, 0, 0)
+        vh_tabs.setSpacing(2)
+        vh_tab_bar = QWidget()
+        vh_tab_bar.setStyleSheet(
+            f"background:rgba(0,0,0,0.3); border:1px solid {C.BORDER}; border-radius:4px; padding:2px;"
+        )
+        vh_tab_layout = QHBoxLayout(vh_tab_bar)
+        vh_tab_layout.setContentsMargins(3, 2, 3, 2)
+        vh_tab_layout.setSpacing(2)
+        self.vh_tab_web = QPushButton("VisualWeb")
+        self.vh_tab_gesture = QPushButton("Gesture")
+        for btn in (self.vh_tab_web, self.vh_tab_gesture):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:9px; padding:2px 8px;"
+            )
+        self.vh_tab_web.clicked.connect(lambda: self._set_vh_tab("web"))
+        self.vh_tab_gesture.clicked.connect(lambda: self._set_vh_tab("gesture"))
+        vh_tab_layout.addWidget(self.vh_tab_web)
+        vh_tab_layout.addWidget(self.vh_tab_gesture)
+        vh_tabs.addWidget(vh_tab_bar)
+        vh_tabs.addStretch(1)
+        vh_layout.addLayout(vh_tabs)
+
+        # Visual Hub body: hologram + prompts
+        vh_body = QHBoxLayout()
+        vh_body.setContentsMargins(0, 0, 0, 0)
+        vh_body.setSpacing(10)
+
+        hologram = HologramWidget()
+        vh_body.addWidget(hologram)
+
+        prompts = QVBoxLayout()
+        prompts.setContentsMargins(0, 0, 0, 0)
+        prompts.setSpacing(4)
+        self.vh_title = QLabel("What do you want to see?")
+        self.vh_title.setStyleSheet(f"color:{C.TEXT}; font-size:11px; font-weight:600;")
+        prompts.addWidget(self.vh_title)
+        self.vh_sub = QLabel("Ask out loud. Stonica renders blueprints here as it explains.")
+        self.vh_sub.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:9px;")
+        self.vh_sub.setWordWrap(True)
+        prompts.addWidget(self.vh_sub)
+
+        prompt_defs = [
+            ("Draw a SpaceX Starship blueprint", "01"),
+            ("Show how a black hole bends light", "02"),
+            ("Look inside a fusion reactor", "03"),
+            ("Look at my screen", "04"),
+        ]
+        self.vh_prompt_btns = []
+        for text, num in prompt_defs:
+            btn = QPushButton(f"{num}  {text}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background:transparent; color:{C.TEXT_MED}; "
+                f"border:1px solid {C.BORDER}; border-radius:4px; padding:5px 8px; "
+                f"font-size:9.5px; text-align:left; }}"
+                f"QPushButton:hover {{ background:rgba(255,255,255,0.05); }}"
+            )
+            btn.clicked.connect(lambda _=False, t=text: self._send_vh_prompt(t))
+            self.vh_prompt_btns.append(btn)
+            prompts.addWidget(btn)
+
+        # Live output preview
+        self.vh_output_box = QFrame()
+        self.vh_output_box.setStyleSheet(
+            f"background:rgba(4,10,16,0.85); border:1px solid {C.BORDER}; border-radius:6px;"
+        )
+        out_layout = QVBoxLayout(self.vh_output_box)
+        out_layout.setContentsMargins(8, 6, 8, 6)
+        out_layout.setSpacing(3)
+        out_head = QHBoxLayout()
+        out_head.setContentsMargins(0, 0, 0, 0)
+        out_title = QLabel("LIVE OUTPUT")
+        out_title.setStyleSheet(
+            f"color:{C.PRI}; font-family:'JetBrains Mono','Consolas'; font-size:9px; "
+            f"letter-spacing:1px; border:none;"
+        )
+        out_head.addWidget(out_title)
+        out_head.addStretch(1)
+        out_close = QPushButton("×")
+        out_close.setFixedSize(16, 16)
+        out_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        out_close.setStyleSheet(
+            f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:12px;"
+        )
+        out_close.clicked.connect(self.vh_output_box.hide)
+        out_head.addWidget(out_close)
+        out_layout.addLayout(out_head)
+        self.vh_output = QTextEdit()
+        self.vh_output.setReadOnly(True)
+        self.vh_output.setFrameShape(QFrame.Shape.NoFrame)
+        self.vh_output.setFixedHeight(40)
+        self.vh_output.setStyleSheet(
+            f"background:transparent; color:{C.TEXT_MED}; border:none; "
+            f"font-family:'JetBrains Mono','Consolas'; font-size:9px; padding:0;"
+        )
+        out_layout.addWidget(self.vh_output)
+        self.vh_output_box.hide()
+        prompts.addWidget(self.vh_output_box)
+
+        prompts.addStretch(1)
+        vh_body.addLayout(prompts, 1)
+
+        vh_layout.addLayout(vh_body)
+        vh_frame.setFixedHeight(300)
+        layout.addWidget(vh_frame, 0)
+
+        # Content frame (used by show_content/hide_content from actions)
         self.content_frame = QWidget()
         self.content_frame.setStyleSheet(
             f"background:{C.PANEL}; border:1px solid {C.BORDER}; border-radius:6px;"
@@ -2781,69 +3156,287 @@ class MainWindow(QMainWindow):
         self.content_frame.hide()
         layout.addWidget(self.content_frame, 0)
 
+        return frame
+
+    def _build_right_panel(self) -> QWidget:
+        dock = QFrame()
+        dock.setObjectName("rightDock")
+        dock.setStyleSheet(
+            f"#rightDock {{ background:{C.PANEL}; border:1px solid {C.BORDER}; border-radius:10px; }}"
+        )
+        layout = QVBoxLayout(dock)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self._chat_widgets: list[QWidget] = []
+        self._ui_notes: list[dict] = self._load_notes()
+
+        # ── Tabs ──
+        tab_bar = QWidget()
+        tab_bar.setStyleSheet("background:transparent; border:none;")
+        tab_row = QHBoxLayout(tab_bar)
+        tab_row.setContentsMargins(14, 8, 10, 0)
+        tab_row.setSpacing(0)
+
+        self.tab_voice = QPushButton("VOICE")
+        self.tab_notes = QPushButton("NOTES")
+        for btn in (self.tab_voice, self.tab_notes):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(30)
+            btn.setStyleSheet(
+                f"QPushButton {{ background:transparent; color:{C.TEXT_DIM}; "
+                f"border:none; border-bottom:2px solid transparent; "
+                f"font-family:'Orbitron','Segoe UI'; font-size:10px; letter-spacing:0.2em; "
+                f"font-weight:600; padding:0 10px; }}"
+                f"QPushButton:hover {{ color:{C.TEXT}; }}"
+            )
+        self.tab_voice.clicked.connect(lambda: self._set_right_tab("voice"))
+        self.tab_notes.clicked.connect(lambda: self._set_right_tab("notes"))
+        tab_row.addWidget(self.tab_voice)
+        tab_row.addWidget(self.tab_notes)
+        tab_row.addStretch(1)
+        for text, tip, slot in (
+            ("CLR", "Clear conversation", self._clear_conversation),
+            ("+", "New note", self._new_note),
+        ):
+            btn = QPushButton(text)
+            btn.setToolTip(tip)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(24, 24)
+            btn.setStyleSheet(
+                f"QPushButton {{ background:transparent; color:{C.TEXT_DIM}; border:none; "
+                f"font-family:'JetBrains Mono','Consolas'; font-size:10px; padding:0; }}"
+                f"QPushButton:hover {{ color:{C.PRI}; }}"
+            )
+            btn.clicked.connect(slot)
+            tab_row.addWidget(btn)
+        layout.addWidget(tab_bar)
+
+        # ── VOICE tab content ──
+        self.voice_panel = QWidget()
+        self.voice_panel.setStyleSheet("background:transparent; border:none;")
+        voice_layout = QVBoxLayout(self.voice_panel)
+        voice_layout.setContentsMargins(0, 0, 0, 0)
+        voice_layout.setSpacing(0)
+
+        # Scrollable conversation area
+        self.chat_scroll = QScrollArea()
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setStyleSheet("QScrollArea{background:transparent; border:none;}")
+        self.chat_scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        chat_container = QWidget()
+        chat_container.setStyleSheet("background:transparent;")
+        chat_layout = QVBoxLayout(chat_container)
+        chat_layout.setContentsMargins(10, 10, 10, 10)
+        chat_layout.setSpacing(8)
+        chat_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # Welcome state
+        self.welcome_state = QWidget()
+        self.welcome_state.setStyleSheet("background:transparent;")
+        welcome_layout = QVBoxLayout(self.welcome_state)
+        welcome_layout.setContentsMargins(0, 0, 0, 0)
+        welcome_layout.setSpacing(6)
+        welcome_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        welcome_layout.addStretch(1)
+
+        avatar = QLabel("🎙")
+        avatar.setStyleSheet(
+            f"color:{C.PRI}; font-size:24px; background:rgba(63,216,240,0.12); "
+            f"border-radius:8px; padding:6px; border:1px solid {C.BORDER};"
+        )
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setFixedSize(44, 44)
+        welcome_layout.addWidget(avatar, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        welcome_title = QLabel("SYSTEM READY")
+        welcome_title.setStyleSheet(
+            f"color:{C.TEXT}; font-family:'Orbitron','Segoe UI'; font-size:12px;"
+            f"letter-spacing:0.2em; font-weight:600;"
+        )
+        welcome_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        welcome_layout.addWidget(welcome_title)
+
+        welcome_copy = QLabel(
+            "Aapka personal AI assistant. Bataye main kaise madad kar sakta hoon?"
+        )
+        welcome_copy.setWordWrap(True)
+        welcome_copy.setStyleSheet(f"color:{C.TEXT_MED}; font-size:10px; line-height:1.4;")
+        welcome_copy.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        welcome_layout.addWidget(welcome_copy)
+        welcome_layout.addStretch(1)
+
+        chat_layout.addWidget(self.welcome_state, 1)
+
+        # Conversation messages
+        self.chat_messages = QVBoxLayout()
+        self.chat_messages.setContentsMargins(0, 0, 0, 0)
+        self.chat_messages.setSpacing(6)
+        self.chat_messages.setAlignment(Qt.AlignmentFlag.AlignTop)
+        chat_wrap = QWidget()
+        chat_wrap.setStyleSheet("background:transparent;")
+        chat_wrap.setLayout(self.chat_messages)
+        self.chat_wrap = chat_wrap
+        chat_wrap.hide()
+        chat_layout.addWidget(chat_wrap, 1)
+
+        self.chat_scroll.setWidget(chat_container)
+        voice_layout.addWidget(self.chat_scroll, 1)
+
+        # File chip bar (hidden by default)
+        self.file_chip_bar = QWidget()
+        self.file_chip_bar.setStyleSheet("background:transparent;")
+        chip_layout = QHBoxLayout(self.file_chip_bar)
+        chip_layout.setContentsMargins(10, 0, 10, 6)
+        chip_layout.setSpacing(6)
+        chip = QFrame()
+        chip.setStyleSheet(
+            f"border:1px solid {C.BORDER}; background:{C.PRI_GHO}; border-radius:4px;"
+        )
+        chip_layout_inner = QHBoxLayout(chip)
+        chip_layout_inner.setContentsMargins(6, 4, 6, 4)
+        chip_layout_inner.setSpacing(6)
+        chip_icon = QLabel("📄")
+        chip_icon.setStyleSheet(f"color:{C.PRI}; font-size:10px; border:none;")
+        chip_layout_inner.addWidget(chip_icon)
+        self.file_chip_name = QLabel("notes.pdf")
+        self.file_chip_name.setStyleSheet(
+            f"color:{C.PRI}; font-family:'JetBrains Mono','Consolas'; font-size:9px; border:none;"
+        )
+        chip_layout_inner.addWidget(self.file_chip_name)
+        chip_close = QPushButton("×")
+        chip_close.setFixedSize(16, 16)
+        chip_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        chip_close.setStyleSheet(
+            f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:12px;"
+        )
+        chip_close.clicked.connect(self._remove_file_chip)
+        chip_layout_inner.addWidget(chip_close)
+        chip_layout.addWidget(chip)
+        self.file_chip_bar.hide()
+        voice_layout.addWidget(self.file_chip_bar)
+
+        # Command bar: stop / input / mic / attach / send
         input_row = QHBoxLayout()
+        input_row.setContentsMargins(10, 4, 10, 10)
+        input_row.setSpacing(5)
+
         self.stop_btn = QPushButton("■")
-        self.stop_btn.setFixedSize(42, 40)
+        self.stop_btn.setFixedSize(30, 34)
         self.stop_btn.setToolTip(f"Stop the answer ({self.assistant_name} stops speaking)")
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.setStyleSheet(
             f"QPushButton {{ background:{C.PANEL2}; color:{C.RED};"
-            f" border:1px solid {C.BORDER_B}; border-radius:4px; font-size:12px; }}"
+            f" border:1px solid {C.BORDER_B}; border-radius:6px; font-size:11px; }}"
             f"QPushButton:hover {{ border-color:{C.RED}; background:{C.PANEL}; }}"
             f"QPushButton:disabled {{ color:{C.TEXT_DIM}; border-color:{C.BORDER}; }}"
         )
         self.stop_btn.clicked.connect(self._stop_response)
         self.stop_btn.setEnabled(False)
-        self.input_box = CommandInput()
-        self.input_box.setPlaceholderText("Type a command, or hold Ctrl+Space to talk…")
-        self.input_box.setStyleSheet(
-            f"background:{C.PANEL}; color:{C.TEXT}; border:none;"
-            f"padding:10px 12px; border-radius:4px; font-size:12px;"
+        input_row.addWidget(self.stop_btn)
+
+        self.chat_input = CommandInput()
+        self.chat_input.setPlaceholderText("Type to Stonica Voice…")
+        self.chat_input.setStyleSheet(
+            f"background:rgba(6,13,20,0.92); color:{C.TEXT}; border:none;"
+            f"padding:8px 10px; border-radius:4px; font-size:11px;"
             f"selection-background-color:{C.PRI_GHO}; selection-color:{C.TEXT};"
         )
-        self.input_box.returnPressed.connect(self._send)
+        self.chat_input.returnPressed.connect(self._send)
+        input_row.addWidget(self.chat_input, 1)
+
         self.mic_btn = QPushButton("◉")
-        self.mic_btn.setFixedSize(42, 40)
+        self.mic_btn.setFixedSize(30, 34)
         self.mic_btn.setToolTip("Mute / unmute the microphone")
         self.mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic_btn.setStyleSheet(
             f"background:{C.PANEL2}; color:{C.PRI}; border:1px solid {C.BORDER_B};"
-            f"border-radius:4px; font-size:16px;"
+            f"border-radius:6px; font-size:14px;"
         )
         self.mic_btn.clicked.connect(self._toggle_mute)
-        send_btn = QPushButton("SEND")
-        send_btn.setFixedHeight(40)
+        input_row.addWidget(self.mic_btn)
+
+        attach_btn = QPushButton("📎")
+        attach_btn.setFixedSize(30, 34)
+        attach_btn.setToolTip("Attach a file")
+        attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        attach_btn.setStyleSheet(
+            f"background:transparent; color:{C.TEXT_MED}; border:1px solid {C.BORDER};"
+            f"border-radius:6px; font-size:11px;"
+        )
+        attach_btn.clicked.connect(self._attach_file)
+        input_row.addWidget(attach_btn)
+
+        send_btn = QPushButton("→")
+        send_btn.setFixedSize(30, 34)
+        send_btn.setToolTip("Send")
         send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         send_btn.setStyleSheet(
-            f"background:{C.PRI_GHO}; color:{C.PRI}; border:1px solid {C.BORDER_B};"
-            f"padding:0 16px; border-radius:4px; font-size:10px; letter-spacing:2px;"
+            f"background:{C.PRI_GHO}; color:{C.PRI}; border:1px solid {C.BORDER_B}; "
+            f"border-radius:6px; font-size:12px; font-weight:600;"
         )
         send_btn.clicked.connect(self._send)
-        input_row.addWidget(self.stop_btn)
-        input_row.addWidget(self.input_box, 1)
-        input_row.addWidget(self.mic_btn)
         input_row.addWidget(send_btn)
-        layout.addLayout(input_row)
-        return frame
 
-    def _build_right_panel(self) -> QWidget:
-        frame, layout = self._panel("ACTIVITY")
-        frame.setFixedWidth(340)
+        voice_layout.addLayout(input_row)
+        layout.addWidget(self.voice_panel, 1)
+
+        # ── NOTES tab content ──
+        self.notes_panel = QWidget()
+        self.notes_panel.setStyleSheet("background:transparent; border:none;")
+        self.notes_panel.hide()
+        notes_layout = QVBoxLayout(self.notes_panel)
+        notes_layout.setContentsMargins(10, 10, 10, 10)
+        notes_layout.setSpacing(6)
+
+        note_input_row = QHBoxLayout()
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("Write a quick note…")
+        self.note_input.setStyleSheet(
+            f"background:rgba(6,13,20,0.9); color:{C.TEXT}; border:1px solid {C.BORDER}; "
+            f"border-radius:6px; padding:8px 12px; font-size:10px;"
+        )
+        self.note_input.returnPressed.connect(self._add_note)
+        note_input_row.addWidget(self.note_input, 1)
+        note_add = QPushButton("Add")
+        note_add.setCursor(Qt.CursorShape.PointingHandCursor)
+        note_add.setStyleSheet(
+            f"background:{C.PRI_GHO}; color:{C.PRI}; border:1px solid {C.BORDER}; "
+            f"border-radius:6px; padding:8px 14px; font-size:10px; font-weight:600;"
+        )
+        note_add.clicked.connect(self._add_note)
+        note_input_row.addWidget(note_add)
+        notes_layout.addLayout(note_input_row)
+
+        self.notes_list = QVBoxLayout()
+        self.notes_list.setContentsMargins(0, 0, 0, 0)
+        self.notes_list.setSpacing(4)
+        self.notes_list.setAlignment(Qt.AlignmentFlag.AlignTop)
+        notes_layout.addLayout(self.notes_list, 1)
+        layout.addWidget(self.notes_panel, 1)
+
+        # Full activity log: kept for callers/debugging, not shown (the dock
+        # shows the conversation; every line still lands here).
         self.log = LogWidget()
         self.log.setStyleSheet(
             f"background:{C.PANEL2}; color:{C.TEXT}; border:none;"
             f"font-family:'Consolas','Cascadia Mono',monospace; font-size:10px; padding:8px;"
         )
-        layout.addWidget(self.log, 1)
-        return frame
+        self.log.hide()
+        layout.addWidget(self.log)
+
+        self._set_right_tab("voice")
+        self._render_notes()
+        return dock
 
     def _build_footer(self) -> QWidget:
         bar = QWidget()
-        bar.setFixedHeight(40)
-        bar.setStyleSheet(f"background:{C.PANEL}; border-top:1px solid {C.BORDER};")
+        bar.setFixedHeight(34)
+        bar.setStyleSheet(f"background:rgba(5, 11, 17, 0.94); border-top:1px solid {C.BORDER};")
         row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 0, 16, 0)
-        row.setSpacing(8)
+        row.setContentsMargins(12, 0, 12, 0)
+        row.setSpacing(4)
 
         self.wake_btn = QPushButton("WAKE WORD")
         self.ptt_btn = QPushButton("PUSH-TO-TALK")
@@ -2851,18 +3444,19 @@ class MainWindow(QMainWindow):
         self.auto_btn = QPushButton("AUTOSTART")
         self.whatsapp_btn = QPushButton("WHATSAPP")
         self.tools_btn = QPushButton("TOOLKIT")
-        for btn in (
-            self.wake_btn,
-            self.ptt_btn,
-            self.brief_btn,
-            self.auto_btn,
-            self.whatsapp_btn,
-            self.tools_btn,
-        ):
+        self._footer_btns = [
+            self.wake_btn, self.ptt_btn, self.brief_btn,
+            self.auto_btn, self.whatsapp_btn, self.tools_btn,
+        ]
+        for btn in self._footer_btns:
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setCheckable(True)
             btn.setStyleSheet(
-                f"background:transparent; color:{C.TEXT_DIM}; border:1px solid {C.BORDER};"
-                f"padding:5px 10px; font-size:8px; letter-spacing:1px; border-radius:3px;"
+                f"QPushButton {{ background:transparent; color:{C.TEXT_DIM}; "
+                f"border:1px solid {C.BORDER}; border-radius:12px; padding:3px 10px; "
+                f"font-size:8px; letter-spacing:1px; }}"
+                f"QPushButton:checked {{ background:{C.PRI_GHO}; color:{C.PRI}; "
+                f"border-color:{C.BORDER}; }}"
             )
             row.addWidget(btn)
         row.addStretch(1)
@@ -2879,11 +3473,281 @@ class MainWindow(QMainWindow):
         self._refresh_toggles()
         return bar
 
-    # ── actions ─────────────────────────────────────────────────────────────
+    def _cycle_float_mode(self):
+        modes = ["Floating", "Docked", "Overlay"]
+        idx = (getattr(self, "_float_idx", 0) + 1) % len(modes)
+        self._float_idx = idx
+        mode = modes[idx]
+        self.float_btn.setText(mode)
+        on_top = mode in ("Floating", "Overlay")
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+        if mode == "Overlay":
+            self.showFullScreen()
+        else:
+            if self.isFullScreen():
+                self.showNormal()
+            else:
+                self.show()
+        self.write_log(f"SYS: Window mode set to {mode}.")
+
+    def _toggle_awareness(self, checked: bool):
+        cfg.save_brief_enabled(bool(checked))
+        if getattr(self, "brief_btn", None) is not None:
+            self.brief_btn.blockSignals(True)
+            self.brief_btn.setChecked(bool(checked))
+            self.brief_btn.blockSignals(False)
+        self.write_log(f"SYS: Daily awareness {'enabled' if checked else 'disabled'}.")
+
+    def _set_core_style(self, style_name: str):
+        style_name = (style_name or "").strip().lower()
+        if style_name not in cfg.HUD_STYLES:
+            return
+        cfg.save_hud_style(style_name)
+        self.hud.hud_style = cfg.get_hud_style()
+        self.hud.update()
+        for pill in self.core_pills:
+            pill.setChecked(pill.text().lower() == self.hud.hud_style)
+        self.write_log(f"SYS: HUD core style set to {self.hud.hud_style}.")
+
+    def _set_vh_tab(self, tab: str):
+        is_web = tab == "web"
+        self.vh_tab_web.setStyleSheet(
+            f"background:{C.PRI_GHO}; color:{C.PRI}; border:none; font-size:9px; padding:2px 8px; border-radius:3px;"
+            if is_web
+            else f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:9px; padding:2px 8px;"
+        )
+        self.vh_tab_gesture.setStyleSheet(
+            f"background:{C.PRI_GHO}; color:{C.PRI}; border:none; font-size:9px; padding:2px 8px; border-radius:3px;"
+            if not is_web
+            else f"background:transparent; color:{C.TEXT_DIM}; border:none; font-size:9px; padding:2px 8px;"
+        )
+        self.vh_title.setText("What do you want to see?" if is_web else "Hand Gesture Control")
+        self.vh_sub.setText(
+            "Ask out loud. Stonica renders blueprints here as it explains."
+            if is_web
+            else "Gesture control is not part of this build yet - VisualWeb prompts still work."
+        )
+
+    def _send_vh_prompt(self, text: str):
+        if callable(self.on_text_command):
+            self.on_text_command(text)
+        else:
+            self._append_chat_message(
+                "system", f"{self.assistant_name} is not connected yet - nothing was sent."
+            )
+
+    def _set_right_tab(self, tab: str):
+        is_voice = tab == "voice"
+        self.voice_panel.setVisible(is_voice)
+        self.notes_panel.setVisible(not is_voice)
+        voice_color = C.PRI if is_voice else C.TEXT_DIM
+        voice_border = C.PRI if is_voice else "transparent"
+        notes_color = C.PRI if not is_voice else C.TEXT_DIM
+        notes_border = C.PRI if not is_voice else "transparent"
+        self.tab_voice.setStyleSheet(
+            f"QPushButton {{ background:transparent; color:{voice_color}; "
+            f"border:none; border-bottom:2px solid {voice_border}; "
+            f"font-family:'Orbitron','Segoe UI'; font-size:10px; letter-spacing:0.2em; "
+            f"font-weight:600; padding:0 10px; }}"
+        )
+        self.tab_notes.setStyleSheet(
+            f"QPushButton {{ background:transparent; color:{notes_color}; "
+            f"border:none; border-bottom:2px solid {notes_border}; "
+            f"font-family:'Orbitron','Segoe UI'; font-size:10px; letter-spacing:0.2em; "
+            f"font-weight:600; padding:0 10px; }}"
+        )
+        if not is_voice:
+            self._render_notes()
+
+    def _remove_file_chip(self):
+        self.file_chip_bar.hide()
+        if getattr(self, "file_drop", None) is not None:
+            self.file_drop.clear_file()
+
+    def _attach_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Attach a file",
+            "",
+            "Supported files (*.txt *.pdf *.doc *.docx *.png *.jpg *.jpeg "
+            "*.xls *.xlsx *.ppt *.pptx *.csv *.zip);;All files (*)",
+        )
+        if path:
+            self._on_file_selected(path)
+
+    def _append_chat_message(self, role: str, text: str):
+        text = (text or "").strip()
+        if not text:
+            return
+        self.welcome_state.hide()
+        self.chat_wrap.show()
+
+        row = QWidget()
+        row.setStyleSheet("background:transparent; border:none;")
+        row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        col = QVBoxLayout(row)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+
+        if role == "system":
+            label = QLabel(text)
+            label.setWordWrap(True)
+            label.setStyleSheet(
+                f"color:{C.TEXT_DIM}; font-family:'JetBrains Mono','Consolas'; "
+                f"font-size:9px; border:none; padding-left:2px;"
+            )
+            col.addWidget(label)
+        else:
+            tag = QLabel("YOU" if role == "user" else self.assistant_name.upper())
+            tag.setStyleSheet(
+                f"color:{C.TEXT_DIM if role == 'user' else C.PRI}; "
+                f"font-family:'JetBrains Mono','Consolas'; font-size:8px; "
+                f"letter-spacing:1px; border:none;"
+            )
+            bubble = QFrame()
+            bubble.setMaximumWidth(340)
+            bubble.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+            bubble.setStyleSheet(
+                f"background:{'rgba(255,255,255,0.06)' if role == 'user' else C.PRI_GHO}; "
+                f"border:1px solid {'rgba(255,255,255,0.1)' if role == 'user' else C.BORDER}; "
+                f"border-radius:8px;"
+            )
+            blayout = QVBoxLayout(bubble)
+            blayout.setContentsMargins(8, 6, 8, 6)
+            label = QLabel(text)
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setStyleSheet(
+                f"color:{'#ffffff' if role == 'user' else C.TEXT}; font-size:10px; border:none;"
+            )
+            blayout.addWidget(label)
+            if role == "user":
+                tag_row = QHBoxLayout()
+                tag_row.addStretch(1)
+                tag_row.addWidget(tag)
+                col.addLayout(tag_row)
+                bubble_row = QHBoxLayout()
+                bubble_row.addStretch(1)
+                bubble_row.addWidget(bubble)
+                col.addLayout(bubble_row)
+            else:
+                col.addWidget(tag)
+                bubble_row = QHBoxLayout()
+                bubble_row.addWidget(bubble)
+                bubble_row.addStretch(1)
+                col.addLayout(bubble_row)
+
+        col.addStretch(1)
+        self.chat_messages.addWidget(row)
+        self._chat_widgets.append(row)
+        while len(self._chat_widgets) > 300:
+            old = self._chat_widgets.pop(0)
+            old.deleteLater()
+        bar = self.chat_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def _add_note(self):
+        text = self.note_input.text().strip()
+        if not text:
+            return
+        self.note_input.clear()
+        self._ui_notes.insert(0, {"id": int(time.time() * 1000), "text": text})
+        self._save_notes()
+        self._render_notes()
+
+    def _delete_note(self, note_id) -> None:
+        self._ui_notes = [n for n in self._ui_notes if n.get("id") != note_id]
+        self._save_notes()
+        self._render_notes()
+
+    def _new_note(self):
+        self._set_right_tab("notes")
+        self.note_input.setFocus()
+
+    def _render_notes(self):
+        if not hasattr(self, "notes_list"):
+            return
+        while self.notes_list.count():
+            item = self.notes_list.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        if not self._ui_notes:
+            empty = QLabel("No quick notes yet.")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet(f"color:{C.TEXT_DIM}; font-size:10px; padding:18px; border:none;")
+            self.notes_list.addWidget(empty)
+            return
+        for note in self._ui_notes:
+            card = QFrame()
+            card.setStyleSheet(
+                f"background:rgba(6,13,20,0.75); border:1px solid {C.BORDER}; border-radius:4px;"
+            )
+            row = QHBoxLayout(card)
+            row.setContentsMargins(8, 6, 6, 6)
+            row.setSpacing(6)
+            label = QLabel(str(note.get("text") or ""))
+            label.setWordWrap(True)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setStyleSheet(f"color:{C.TEXT}; font-size:10px; border:none;")
+            row.addWidget(label, 1)
+            btn = QPushButton("×")
+            btn.setFixedSize(18, 18)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(f"background:transparent; color:{C.RED}; border:none; font-size:12px;")
+            btn.clicked.connect(lambda _=False, nid=note.get("id"): self._delete_note(nid))
+            row.addWidget(btn)
+            self.notes_list.addWidget(card)
+
+    def _load_notes(self) -> list[dict]:
+        try:
+            data = json.loads(self._NOTES_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        notes = []
+        for item in data if isinstance(data, list) else []:
+            if isinstance(item, dict) and str(item.get("text") or "").strip():
+                notes.append(
+                    {
+                        "id": item.get("id") or int(time.time() * 1000),
+                        "text": str(item["text"]).strip(),
+                    }
+                )
+        return notes
+
+    def _save_notes(self) -> None:
+        try:
+            self._NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            self._NOTES_FILE.write_text(
+                json.dumps(self._ui_notes, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            self.write_log(f"SYS: notes could not be saved - {exc}")
+
+    def _set_vh_output(self, text: str):
+        text = (text or "").strip()
+        if not text or getattr(self, "vh_output_box", None) is None:
+            return
+        self.vh_output.setPlainText(text)
+        self.vh_output_box.show()
+
+    def _clear_conversation(self):
+        while self.chat_messages.count():
+            item = self.chat_messages.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._chat_widgets = []
+        self.welcome_state.show()
+        self.chat_wrap.hide()
+        self.log.clear()
+        if getattr(self, "vh_output_box", None) is not None:
+            self.vh_output_box.hide()
 
     def _quick(self, command: str):
         if command == "__clear_log__":
-            self.log.clear()
+            self._clear_conversation()
             return
         if callable(self.on_text_command):
             self.on_text_command(command)
@@ -2891,6 +3755,9 @@ class MainWindow(QMainWindow):
     def _on_file_selected(self, path: str) -> None:
         self.current_file = path
         self.file_drop.set_file(path)
+        if getattr(self, "file_chip_bar", None) is not None:
+            self.file_chip_name.setText(Path(path).name)
+            self.file_chip_bar.show()
         name = Path(path).name
         self.file_drop.set_reading(True)
         self.write_log(f"FILE: reading {name}…")
@@ -2945,6 +3812,8 @@ class MainWindow(QMainWindow):
         self.on_text_command(msg)
 
     def _on_file_cleared(self) -> None:
+        if getattr(self, "file_chip_bar", None) is not None:
+            self.file_chip_bar.hide()
         if not self.current_file:
             return
         name = Path(self.current_file).name
@@ -2952,12 +3821,16 @@ class MainWindow(QMainWindow):
         self.write_log(f"FILE: removed {name}")
 
     def _send(self):
-        text = self.input_box.text().strip()
+        text = self.chat_input.text().strip()
         if not text:
             return
-        self.input_box.clear()
+        self.chat_input.clear()
         if callable(self.on_text_command):
             self.on_text_command(text)
+        else:
+            self._append_chat_message(
+                "system", f"{self.assistant_name} is not connected yet - nothing was sent."
+            )
 
     def _stop_response(self):
         if callable(self.on_interrupt):
@@ -2991,7 +3864,12 @@ class MainWindow(QMainWindow):
             self._refresh_toggles()
 
     def _toggle_brief(self):
-        cfg.save_brief_enabled(not cfg.get_brief_enabled())
+        enabled = not cfg.get_brief_enabled()
+        cfg.save_brief_enabled(enabled)
+        if getattr(self, "aw_switch", None) is not None:
+            self.aw_switch.blockSignals(True)
+            self.aw_switch.setChecked(enabled)
+            self.aw_switch.blockSignals(False)
         self._refresh_toggles()
 
     def _toggle_autostart(self):
@@ -3012,25 +3890,21 @@ class MainWindow(QMainWindow):
         self._refresh_toggles()
 
     def _refresh_toggles(self):
-        def style(btn, active):
-            btn.setStyleSheet(
-                f"background:{C.PRI_GHO if active else 'transparent'};"
-                f"color:{C.PRI if active else C.TEXT_DIM};"
-                f"border:1px solid {C.BORDER_B if active else C.BORDER};"
-                f"padding:5px 10px; font-size:8px; letter-spacing:1px; border-radius:3px;"
-            )
-
         state = {}
         with contextlib.suppress(Exception):
             state = self.wake_get_state() if callable(self.wake_get_state) else {}
-        style(self.wake_btn, bool(state.get("enabled")))
-        style(self.ptt_btn, cfg.get_push_to_talk_enabled())
-        style(self.brief_btn, cfg.get_brief_enabled())
-        style(self.auto_btn, cfg.get_autostart_enabled())
+        self.wake_btn.setChecked(bool(state.get("enabled")))
+        self.ptt_btn.setChecked(cfg.get_push_to_talk_enabled())
+        self.brief_btn.setChecked(cfg.get_brief_enabled())
+        self.auto_btn.setChecked(cfg.get_autostart_enabled())
         wa = {}
         with contextlib.suppress(Exception):
             wa = self.whatsapp_get_state() if callable(self.whatsapp_get_state) else {}
-        style(self.whatsapp_btn, bool(wa.get("enabled")))
+        self.whatsapp_btn.setChecked(bool(wa.get("enabled")))
+        if getattr(self, "aw_switch", None) is not None:
+            self.aw_switch.blockSignals(True)
+            self.aw_switch.setChecked(cfg.get_brief_enabled())
+            self.aw_switch.blockSignals(False)
 
     def _open_settings_menu(self):
         menu = QMenu(self)
@@ -3102,7 +3976,6 @@ class MainWindow(QMainWindow):
             tools = self.get_tools() if callable(self.get_tools) else []
         online = sum(1 for tool in tools if tool.get("valid", True))
         self.tool_count.setText(f"{online} LIVE" if tools else "—")
-        self.tool_badge.setText(f"{online} TOOLS >" if tools else "— TOOLS >")
 
     def _install_wake(self):
         if not callable(self.on_wake_install):
@@ -3158,7 +4031,7 @@ class MainWindow(QMainWindow):
 
     def _tick(self):
         now = time.localtime()
-        self.clock.setText(time.strftime("%a %d %b  %H:%M:%S", now).upper())
+        self.clock.setText(time.strftime("%H:%M:%S", now))
         values = self._metrics.update()
         self.metric_cpu.set_value(values["cpu"], f"{values['cpu']:.0f}%")
         self.metric_ram.set_value(values["ram"], f"{values['ram']:.0f}%")
@@ -3200,7 +4073,22 @@ class MainWindow(QMainWindow):
         self._log_sig.emit(text)
 
     def _apply_log(self, text: str):
+        if not hasattr(self, "log"):
+            return
         self.log.append_log(text)
+        clean = romanize((text or "").strip())
+        if not clean:
+            return
+        low = clean.lower()
+        name = (self.assistant_name or "").lower()
+        if low.startswith("you:"):
+            self._append_chat_message("user", clean[4:].strip())
+        elif name and low.startswith(name + ":"):
+            reply = clean[len(name) + 1:].strip()
+            self._append_chat_message("assistant", reply)
+            self._set_vh_output(reply)
+        elif clean.startswith(("[Tool]", "FILE:")):
+            self._append_chat_message("system", clean)
 
     def show_content(self, title: str, text: str):
         self._content_sig.emit(title or "", text or "")
@@ -3209,6 +4097,7 @@ class MainWindow(QMainWindow):
         self.content_title.setText((title or "").upper())
         self.content_body.setPlainText(text or "")
         self.content_frame.show()
+        self._set_vh_output(text or "")
         self.hud.glance(0.0, 0.6)
 
     def hide_content(self):

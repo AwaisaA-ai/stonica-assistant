@@ -181,8 +181,12 @@ assistant's memory without touching settings.
 - **Toolkit** — a live tool count in the header and left rail; `TOOLKIT` opens a
   searchable catalogue of every capability (core, actions, plugins and MCP
   bridges) grouped by area
-- **Metrics** — CPU, RAM, network and GPU bars
-- **Activity log** — what was heard, said and executed
+- **Node rail** — MEMORY / SKILLS / CHARACTER / SETTINGS / AGENT HUB shortcuts
+- **Metrics** — CPU, RAM, GPU and temperature bars in a 2×2 strip
+- **Voice dock** — the conversation (your lines and Stonica's replies) with the
+  command field: stop, input, mic mute, attach file and send; `CLR` clears it and
+  `+` opens quick notes (saved under `data/`)
+- **Visual Hub** — live output preview and starter prompts under the core
 - **Content panel** — long answers, plans, audits, test output
 - **Overlays** — setup, customise, memory, audio devices, plugins
 
