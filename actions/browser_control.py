@@ -41,16 +41,29 @@ def _gui():
 
 
 def _focus_browser() -> bool:
+    """Bring the browser window to the front, preferring the active one."""
     try:
         import pygetwindow as gw
 
-        for window in gw.getAllWindows():
-            title = (window.title or "").lower()
-            if any(name in title for name in ("chrome", "edge", "firefox", "brave", "opera")):
-                with contextlib.suppress(Exception):
-                    window.activate()
-                    time.sleep(0.25)
-                return True
+        names = ("chrome", "edge", "firefox", "brave", "opera")
+        windows = [
+            window
+            for window in gw.getAllWindows()
+            if any(name in (window.title or "").lower() for name in names)
+        ]
+        if not windows:
+            return False
+        active = gw.getActiveWindow()
+        ordered = [w for w in windows if w is active] + [
+            w for w in windows if w is not active
+        ]
+        for window in ordered:
+            with contextlib.suppress(Exception):
+                if getattr(window, "isMinimized", False):
+                    window.restore()
+                window.activate()
+                time.sleep(0.25)
+            return True
     except Exception:
         pass
     return False
@@ -601,7 +614,481 @@ def _browser_control_playwright(action: str, parameters: dict, manager) -> str |
             return out
         return "Went forward in the Playwright tab's history."
 
+    if action in ("submit", "enter", "press_enter"):
+        out = str(
+            manager.call_tool(
+                "mcp__playwright__browser_press_key", {"key": "Enter"}, timeout=30.0
+            )
+            or ""
+        )
+        if _is_tool_error(out):
+            return out
+        return "Pressed Enter on the Playwright page."
+
     return None
+
+
+# ── Normal (OS-level) browser helpers ────────────────────────────────────
+# Without Playwright the visible Chrome window is driven with keyboard and
+# mouse. Tabs are enumerated in toolbar order (Ctrl+1 then Ctrl+Tab) and their
+# URLs are read from the omnibox, so an already-open site (YouTube, DeepSeek,
+# ChatGPT) is reused instead of spawning duplicate tabs through webbrowser.open.
+
+_URL_PROBE = "\x00stonica-url-probe\x00"
+_BLANK_URL_PREFIXES = (
+    "about:blank",
+    "chrome://newtab",
+    "edge://newtab",
+    "chrome-search://",
+    "chrome://welcome",
+)
+
+
+def _get_clipboard() -> str:
+    try:
+        import tkinter as tk
+
+        root = tk.Tk()
+        try:
+            root.withdraw()
+            value = root.clipboard_get()
+        except tk.TclError:
+            value = ""
+        finally:
+            root.destroy()
+        return value or ""
+    except Exception:
+        try:
+            import pyperclip
+
+            return pyperclip.paste() or ""
+        except Exception:
+            return ""
+
+
+def _is_blank_tab(url: str, title: str = "") -> bool:
+    if (title or "").strip().lower() in ("new tab", "about:blank"):
+        return True
+    low = (url or "").strip().lower()
+    return (not low) or low.startswith(_BLANK_URL_PREFIXES)
+
+
+def _switch_os_tab(gui, index: int, total: int) -> bool:
+    """Switch to a 1-based tab index in Chrome/Edge/Firefox toolbar order."""
+    if index < 1 or index > total:
+        return False
+    if index <= 8:
+        gui.hotkey("ctrl", str(index))
+    elif index == total:
+        gui.hotkey("ctrl", "9")
+    else:
+        gui.hotkey("ctrl", "1")
+        time.sleep(0.25)
+        for _ in range(index - 1):
+            gui.hotkey("ctrl", "tab")
+            time.sleep(0.18)
+    time.sleep(0.25)
+    return True
+
+
+def _current_tab_url(gui) -> str:
+    """Read the active tab's URL through the omnibox (Ctrl+L, Ctrl+C, Esc)."""
+    if _set_clipboard(_URL_PROBE):
+        return ""
+    gui.hotkey("ctrl", "l")
+    time.sleep(0.12)
+    gui.hotkey("ctrl", "c")
+    time.sleep(0.15)
+    value = _get_clipboard().strip()
+    gui.press("esc")
+    time.sleep(0.12)
+    if not value or value == _URL_PROBE:
+        return ""
+    return value
+
+
+def _scan_os_tabs(gui, limit: int = 12) -> list[dict]:
+    """Every open browser tab as {index, title, url, current} in order."""
+    saved_clip = _get_clipboard()
+    rows: list[dict] = []
+    try:
+        start_url = _current_tab_url(gui)
+        start_title = _clean_title(_active_title())
+        gui.hotkey("ctrl", "1")
+        time.sleep(0.35)
+        first_key = None
+        for i in range(max(1, limit)):
+            title = _clean_title(_active_title()) or f"Tab {i + 1}"
+            url = _current_tab_url(gui)
+            key = (title, url)
+            if i == 0:
+                first_key = key
+            elif key == first_key:
+                break
+            rows.append(
+                {"index": i + 1, "title": title, "url": url, "current": False}
+            )
+            gui.hotkey("ctrl", "tab")
+            time.sleep(0.25)
+    finally:
+        with contextlib.suppress(Exception):
+            _set_clipboard(saved_clip)
+    current_index = None
+    for row in rows:
+        if row["url"] == start_url and row["title"] == start_title:
+            current_index = row["index"]
+            break
+    if current_index is None:
+        for row in rows:
+            if row["url"] == start_url:
+                current_index = row["index"]
+                break
+    if current_index is None:
+        current_index = 1
+    for row in rows:
+        row["current"] = row["index"] == current_index
+    if rows and current_index != 1:
+        _switch_os_tab(gui, current_index, len(rows))
+    return rows
+
+
+def _os_tab_list_text(rows: list[dict]) -> str:
+    if not rows:
+        return "No browser tabs are open."
+    lines = ["Open browser tabs:"]
+    for row in rows:
+        current = " (current)" if row.get("current") else ""
+        title = row.get("title") or "(untitled)"
+        url = row.get("url") or ""
+        lines.append(
+            f"{row['index']}.{current} {title}" + (f" - {url}" if url else "")
+        )
+    return "\n".join(lines)
+
+
+def _navigate_current_tab(gui, url: str) -> None:
+    """Load a URL in the active tab via the address bar (no new tab)."""
+    gui.hotkey("ctrl", "l")
+    time.sleep(0.18)
+    try:
+        url.encode("ascii")
+        gui.write(url, interval=0.01)
+    except UnicodeEncodeError:
+        _set_clipboard(url)
+        gui.hotkey("ctrl", "v")
+    time.sleep(0.12)
+    gui.press("enter")
+    time.sleep(0.45)
+
+
+def _open_new_os_tab(gui, url: str = "") -> None:
+    gui.hotkey("ctrl", "t")
+    time.sleep(0.4)
+    if url:
+        _navigate_current_tab(gui, url)
+
+
+def _os_navigate(url: str) -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    match = _find_open_tab(rows, url, same_site=False)
+    if match is not None:
+        current = next((r for r in rows if r.get("current")), None)
+        if current is None or current["index"] != match["index"]:
+            _switch_os_tab(gui, match["index"], len(rows))
+        if _url_key(match["url"]) != _url_key(url) and not _is_site_root(url):
+            _navigate_current_tab(gui, url)
+            return (
+                f"Opened {url} in existing tab {match['index']} ({match['title']})."
+            )
+        return (
+            f"{url} is already open in tab {match['index']} ({match['title']}). "
+            "Switched to that tab instead of opening another one."
+        )
+    current = next((r for r in rows if r.get("current")), None)
+    if current is not None and _is_blank_tab(current["url"], current["title"]):
+        _navigate_current_tab(gui, url)
+        return f"Opened {url}."
+    _open_new_os_tab(gui, url)
+    return f"Opened {url} in a new tab."
+
+
+def _os_search(term: str) -> str:
+    target = "https://www.google.com/search?q=" + quote_plus(term)
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    match = _find_open_tab(rows, target, same_site=False)
+    if match is not None:
+        current = next((r for r in rows if r.get("current")), None)
+        if current is None or current["index"] != match["index"]:
+            _switch_os_tab(gui, match["index"], len(rows))
+        return f"Searched Google for '{term}' in existing tab {match['index']}."
+    current = next((r for r in rows if r.get("current")), None)
+    if current is not None and (
+        _is_blank_tab(current["url"], current["title"])
+        or (
+            _url_host(current["url"]) == "google.com"
+            and "/search" in (current["url"] or "")
+        )
+    ):
+        _navigate_current_tab(gui, target)
+        return f"Searched Google for '{term}'."
+    _open_new_os_tab(gui, target)
+    return f"Searched Google for '{term}'."
+
+
+def _os_youtube(term: str) -> str:
+    """Search YouTube inside the existing YouTube tab (never a duplicate tab)."""
+    target = "https://www.youtube.com/results?search_query=" + quote_plus(term)
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    match = _find_open_tab(rows, target, same_site=True)
+    if match is not None:
+        current = next((r for r in rows if r.get("current")), None)
+        if current is None or current["index"] != match["index"]:
+            _switch_os_tab(gui, match["index"], len(rows))
+        _navigate_current_tab(gui, target)
+        return (
+            f"Searching YouTube for '{term}' in existing tab {match['index']} "
+            f"({match['title']}). Results load in that same YouTube tab; then "
+            "scroll and click the video by its visible title."
+        )
+    current = next((r for r in rows if r.get("current")), None)
+    if current is not None and _is_blank_tab(current["url"], current["title"]):
+        _navigate_current_tab(gui, target)
+        return f"Searching YouTube for '{term}'."
+    _open_new_os_tab(gui, target)
+    return f"Searching YouTube for '{term}'."
+
+
+def _os_list_tabs() -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    if not rows:
+        return "I could not read the open tabs."
+    return _os_tab_list_text(rows)
+
+
+def _os_switch_tab(tab: str) -> str:
+    if not tab:
+        return "Which tab should I switch to?"
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    match = _tab_match(rows, tab)
+    if match is None:
+        return (
+            f"No browser tab matches '{tab}' in the current list. Nothing was "
+            "switched.\n" + _os_tab_list_text(rows)
+        )
+    _switch_os_tab(gui, match["index"], len(rows))
+    return f"Switched to tab {match['index']}: {match['title']}."
+
+
+def _os_close_tab(tab: str) -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    rows = _scan_os_tabs(gui)
+    if not rows:
+        return "No browser tabs are open. Nothing was closed."
+    if tab:
+        match = _tab_match(rows, tab)
+        if match is None:
+            return (
+                f"No browser tab matches '{tab}' in the current list. Nothing "
+                "was closed.\n" + _os_tab_list_text(rows)
+            )
+        _switch_os_tab(gui, match["index"], len(rows))
+    else:
+        match = next((r for r in rows if r.get("current")), rows[0])
+    gui.hotkey("ctrl", "w")
+    time.sleep(0.45)
+    if not _focus_browser():
+        return f"Closed tab {match['index']}: {match['title']}. The browser window is now closed."
+    remaining = _scan_os_tabs(gui)
+    return (
+        f"Closed tab {match['index']}: {match['title']}.\n"
+        "Tab numbers changed after closing - use this fresh list:\n"
+        + _os_tab_list_text(remaining)
+    )
+
+
+def _os_scroll(direction: str) -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    if direction in ("top", "home"):
+        gui.hotkey("ctrl", "home")
+    elif direction in ("bottom", "end"):
+        gui.hotkey("ctrl", "end")
+    else:
+        gui.press("pagedown" if direction == "down" else "pageup", presses=1)
+    return f"Scrolled {direction}."
+
+
+def _os_type(value: str, submit: bool = False) -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    if not value:
+        return "What should I type?"
+    gui = _gui()
+    gui.write(value, interval=0.02)
+    if submit:
+        time.sleep(0.15)
+        gui.press("enter")
+        return "Typed into the page and pressed Enter."
+    return (
+        "Typed into the page. Call browser_control(action=submit) to press Enter."
+    )
+
+
+def _os_submit() -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    _gui().press("enter")
+    return "Pressed Enter."
+
+
+def _os_click_candidates(needle: str) -> list[str]:
+    cleaned = re.sub(r"\s+", " ", needle or "").strip()
+    if not cleaned:
+        return []
+    words = cleaned.split()
+    candidates = [cleaned]
+    for count in (5, 4, 3, 2):
+        if len(words) > count:
+            phrase = " ".join(words[:count])
+            if phrase not in candidates:
+                candidates.append(phrase)
+    return candidates
+
+
+def _os_click_text(needle: str) -> str:
+    """Open a link/video by its visible text in the visible browser window.
+
+    Uses Chrome's find bar (Ctrl+F): the match is highlighted, Escape returns
+    focus to the page and Enter activates the link it is in. The window title
+    is checked to confirm navigation; mismatched titles fall back to shorter
+    phrases and then to OCR clicking on the visible title.
+    """
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    before = _clean_title(_active_title())
+    for candidate in _os_click_candidates(needle):
+        gui.hotkey("ctrl", "f")
+        time.sleep(0.25)
+        gui.write(candidate, interval=0.02)
+        time.sleep(0.4)
+        gui.press("esc")
+        time.sleep(0.15)
+        gui.press("enter")
+        for _ in range(8):
+            time.sleep(0.35)
+            after = _clean_title(_active_title())
+            if after and after != before:
+                return f"Opened '{needle}'."
+    point = _find_text(needle)
+    if point is not None:
+        gui.click(point[0], point[1])
+        time.sleep(0.9)
+        after = _clean_title(_active_title())
+        if after and after != before:
+            return f"Opened '{needle}'."
+        return f"Clicked '{needle}'."
+    return f"I could not find '{needle}' on the page."
+
+
+def _looks_like_page_text(text: str) -> bool:
+    if not text or len(text) < 20:
+        return False
+    if re.fullmatch(r"https?://\S+", text.strip()):
+        return False
+    return True
+
+
+def _os_page_clipboard(gui) -> tuple[str, str]:
+    """Focus the page body, select all and press Ctrl+C. Returns (text, error)."""
+    rect = None
+    try:
+        import pygetwindow as gw
+
+        window = gw.getActiveWindow()
+        if window and window.width > 200 and window.height > 200:
+            rect = (int(window.left), int(window.top), int(window.width), int(window.height))
+    except Exception:
+        rect = None
+    for fx, fy in ((0.9, 0.45), (0.5, 0.4), (0.5, 0.55)):
+        if rect is not None:
+            x = rect[0] + int(rect[2] * fx)
+            y = rect[1] + int(rect[3] * fy)
+        else:
+            try:
+                import pyautogui
+
+                width, height = pyautogui.size()
+                x, y = int(width * fx), int(height * fy)
+            except Exception:
+                return "", "I could not find the browser window area."
+        gui.click(x, y)
+        time.sleep(0.25)
+        if _set_clipboard(_URL_PROBE):
+            return "", "I could not access the clipboard."
+        gui.hotkey("ctrl", "a")
+        time.sleep(0.2)
+        gui.hotkey("ctrl", "c")
+        time.sleep(0.5)
+        text = _get_clipboard().strip()
+        if text == _URL_PROBE:
+            continue
+        if _looks_like_page_text(text):
+            return text, ""
+    return "", (
+        "I could not copy any page text. The page may still be loading, or the "
+        "focused spot was inside the address bar or a text box."
+    )
+
+
+def _os_copy(explicit: str = "") -> str:
+    if explicit:
+        err = _set_clipboard(explicit)
+        if err:
+            return f"I could not copy the text to the clipboard: {err}"
+        return f"Copied {len(explicit)} characters to the clipboard."
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    copied, err = _os_page_clipboard(gui)
+    if err:
+        return err
+    return (
+        f"Copied {len(copied)} characters of page text to the clipboard "
+        "(focused the page, then Ctrl+A and Ctrl+C). "
+        "To paste into Notepad: focus Notepad, then Ctrl+V."
+    )
+
+
+def _os_page_text() -> str:
+    if not _focus_browser():
+        return "No browser window is open."
+    gui = _gui()
+    copied, err = _os_page_clipboard(gui)
+    if err:
+        return err
+    limit = 8_000
+    if len(copied) > limit:
+        copied = copied[:limit] + "\n…(page text truncated)"
+    return "Page text:\n" + copied
 
 
 def browser_control(parameters: dict, player=None, session_memory=None) -> str:
@@ -631,22 +1118,27 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                 if ok:
                     _remember_opened(target)
                 return result
-            _open(target)
-            _remember_opened(target)
-            return f"Opened {target}."
+            out = _os_navigate(target)
+            if not out.startswith(("No browser", "I could not")):
+                _remember_opened(target)
+            return out
 
         if action in ("new_tab", "tab"):
-            target = _url(url or query) if (url or query) else "https://www.google.com"
-            if _already_opened(target):
+            target = _url(url or query) if (url or query) else ""
+            if target and _already_opened(target):
                 return f"{target} was already opened a moment ago."
-            result, ok = _playwright_open(target, new_tab=True)
+            result, ok = _playwright_open(target or "https://www.google.com", new_tab=True)
             if result:
                 if ok:
-                    _remember_opened(target)
+                    _remember_opened(target or "https://www.google.com")
                 return result
-            _open(target, new_tab=True)
-            _remember_opened(target)
-            return f"Opened a new tab at {target}."
+            if not _focus_browser():
+                return "No browser window is open."
+            _open_new_os_tab(_gui(), target)
+            if target:
+                _remember_opened(target)
+                return f"Opened a new tab at {target}."
+            return "Opened a new tab."
 
         if action == "search":
             term = query or url or text
@@ -660,9 +1152,10 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                 if ok:
                     _remember_opened(target)
                 return f"Searched Google for '{term}'.\n{result}"
-            _open(target)
-            _remember_opened(target)
-            return f"Searched Google for '{term}'."
+            out = _os_search(term)
+            if not out.startswith(("No browser", "I could not")):
+                _remember_opened(target)
+            return out
 
         if action == "youtube":
             term = query or url or text
@@ -676,12 +1169,12 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                 if ok:
                     _remember_opened(target)
                 return f"Searching YouTube for '{term}'.\n{result}"
-            _open(target)
-            _remember_opened(target)
-            return f"Searching YouTube for '{term}'."
+            out = _os_youtube(term)
+            if not out.startswith(("No browser", "I could not")):
+                _remember_opened(target)
+            return out
 
         if action in ("list_tabs", "tabs"):
-            manager = _playwright_manager()
             if manager is not None:
                 raw = _pw_tabs(manager, "list")
                 if _is_tool_error(raw):
@@ -693,25 +1186,10 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                         "Use browser_control(action=navigate, url=<site>) to open one."
                     )
                 return _tab_list_text(rows)
-            if not _focus_browser():
-                return "No browser window is open."
-            gui = _gui()
-            titles = []
-            seen = set()
-            for _ in range(12):
-                title = _clean_title(_active_title())
-                if title and title not in seen:
-                    seen.add(title)
-                    titles.append(title)
-                gui.hotkey("ctrl", "tab")
-                time.sleep(0.18)
-            if not titles:
-                return "I could not read the open tabs."
-            return "Open tabs:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(titles, 1))
+            return _os_list_tabs()
 
         if action in ("switch_tab", "close_tab"):
             tab = str(parameters.get("tab") or "").strip()
-            manager = _playwright_manager()
             if manager is not None:
                 raw = _pw_tabs(manager, "list")
                 if _is_tool_error(raw):
@@ -762,46 +1240,12 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
                     "Tab numbers changed after closing - use this fresh list:\n"
                     + _tab_list_text(remaining)
                 )
-            if not _focus_browser():
-                return "No browser window is open."
-            gui = _gui()
             if action == "switch_tab":
-                if not tab:
-                    return "Which tab should I switch to?"
-                if tab.isdigit():
-                    gui.hotkey("ctrl", str(int(tab)))
-                    return f"Switched to tab {tab}."
-                for _ in range(12):
-                    gui.hotkey("ctrl", "tab")
-                    if tab.lower() in _active_title().lower():
-                        return f"Switched to {_clean_title(_active_title())}."
-                return f"I could not find a tab matching '{tab}'."
-            if tab.isdigit():
-                gui.hotkey("ctrl", str(int(tab)))
-                time.sleep(0.2)
-            elif tab:
-                found = False
-                for _ in range(12):
-                    gui.hotkey("ctrl", "tab")
-                    if tab.lower() in _active_title().lower():
-                        found = True
-                        break
-                if not found:
-                    return f"I could not find a tab matching '{tab}'. Nothing was closed."
-            gui.hotkey("ctrl", "w")
-            return "Closed the tab."
+                return _os_switch_tab(tab)
+            return _os_close_tab(tab)
 
         if action == "scroll":
-            if not _focus_browser():
-                return "No browser window is open."
-            gui = _gui()
-            if direction in ("top", "home"):
-                gui.hotkey("ctrl", "home")
-            elif direction in ("bottom", "end"):
-                gui.hotkey("ctrl", "end")
-            else:
-                gui.press("pagedown" if direction == "down" else "pageup", presses=2)
-            return f"Scrolled {direction}."
+            return _os_scroll(direction)
 
         if action in ("back", "forward", "refresh", "reload"):
             if not _focus_browser():
@@ -815,31 +1259,22 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             return f"{action.title()}."
 
         if action in ("open_link", "click"):
-            if not _focus_browser():
-                return "No browser window is open."
             needle = text or description or query
             if not needle:
                 return "Which link should I open?"
-            try:
-                point = _find_text(needle)
-            except Exception as exc:
-                return f"I cannot read the page right now: {exc}"
-            if point is None:
-                return f"I could not see '{needle}' on the page."
-            gui = _gui()
-            clicks = 2 if int(parameters.get("clicks") or 1) == 2 else 1
-            gui.click(point[0], point[1], clicks=clicks)
-            return f"Clicked '{needle}'."
+            return _os_click_text(needle)
 
         if action in ("type", "fill"):
-            if not _focus_browser():
-                return "No browser window is open."
-            value = text or query
-            if not value:
-                return "What should I type?"
-            gui = _gui()
-            gui.write(value, interval=0.02)
-            return "Typed into the page."
+            return _os_type(text or query, bool(parameters.get("submit")))
+
+        if action in ("submit", "enter", "press_enter"):
+            return _os_submit()
+
+        if action == "copy":
+            return _os_copy(text or description)
+
+        if action in ("page_text", "read_page"):
+            return _os_page_text()
 
         if action == "screenshot":
             if not _focus_browser():
@@ -873,25 +1308,81 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
 
 
 def _find_text(needle: str):
+    """Locate visible text on screen, tolerating wrapped/misspelled titles."""
     from core import ocr
 
     gui = _gui()
-    hit = ocr.find(gui.screenshot(), needle)
-    return (int(hit["x"]), int(hit["y"])) if hit else None
+    image = gui.screenshot()
+    hit = ocr.find(image, needle)
+    if hit:
+        return (int(hit["x"]), int(hit["y"]))
+    try:
+        stop = {"the", "and", "for", "with", "from", "this", "that", "video"}
+        tokens = [
+            token
+            for token in ocr.normalise(needle).split()
+            if len(token) >= 3 and token not in stop
+        ]
+        if not tokens:
+            return None
+        words = ocr.words(image)
+        if not words:
+            return None
+        lines: list[dict] = []
+        for word in sorted(words, key=lambda w: (w["top"], w["left"])):
+            centre = word["top"] + word["height"] / 2
+            for line in lines:
+                tolerance = max(word["height"], line["height"], 12) * 0.7
+                if abs(centre - line["cy"]) <= tolerance:
+                    line["words"].append(word)
+                    line["cy"] = sum(
+                        w["top"] + w["height"] / 2 for w in line["words"]
+                    ) / len(line["words"])
+                    line["height"] = max(line["height"], word["height"])
+                    break
+            else:
+                lines.append(
+                    {"cy": centre, "height": word["height"], "words": [word]}
+                )
+        best = None
+        for line in lines:
+            recognised = [ocr.normalise(w["text"]) for w in line["words"]]
+            recognised = [text for text in recognised if text]
+            if not recognised:
+                continue
+            score = 0
+            for token in tokens:
+                if any(token in text for text in recognised):
+                    score += 1
+            if score and (best is None or score > best[0]):
+                best = (score, line)
+        if best is None or best[0] < min(2, len(tokens)):
+            return None
+        ws = best[1]["words"]
+        left = min(w["left"] for w in ws)
+        right = max(w["left"] + w["width"] for w in ws)
+        y = sum(w["top"] + w["height"] / 2 for w in ws) / len(ws)
+        return (int((left + right) / 2), int(y))
+    except Exception:
+        return None
 
 
 TOOL = {
     "name": "browser_control",
     "description": (
         "Controls the web browser: navigate, new_tab, search, youtube, "
-        "list_tabs, switch_tab, close_tab, scroll, type, click/open_link, "
-        "screenshot, page_text, copy, back, forward, refresh, close, maximize. "
-        "It works in two modes. In normal mode (no mcp__playwright__browser_* "
-        "tools in your tool list) every action drives the visible Chrome window "
-        "directly: navigate/search/youtube open the site, then scroll, type, "
-        "click by visible text and screenshot act on that same window. In "
-        "Playwright mode (mcp__playwright__browser_* tools are available) every "
-        "action is Playwright-backed on the same tab those tools control: "
+        "list_tabs, switch_tab, close_tab, scroll, type (pass submit=true to "
+        "press Enter), submit, click/open_link, screenshot, page_text, copy, "
+        "back, forward, refresh, close, maximize. "
+        "It works in two modes. Normal mode (no mcp__playwright__browser_* "
+        "tools in your tool list) drives the visible Chrome window directly: "
+        "navigate/youtube reuse an already-open tab for that site instead of "
+        "opening duplicates, type/scroll act on the current page, click finds "
+        "the link/video title and opens it, page_text and copy focus the page "
+        "body then select all + Ctrl+C (copy leaves the text on the clipboard "
+        "to paste into Notepad with Ctrl+V). In Playwright mode "
+        "(mcp__playwright__browser_* tools are available) every action is "
+        "Playwright-backed on the same tab those tools control: "
         "navigate/new_tab/search/youtube/list_tabs/switch_tab/close_tab, scroll, "
         "type (finds the editable input itself; pass submit=true to press "
         "Enter), click by visible text, screenshot, back, forward, refresh, "
@@ -927,7 +1418,6 @@ TOOL = {
                 "type": "BOOLEAN",
                 "description": "For type: press Enter after typing (submit).",
             },
-            "tab": {"type": "STRING", "description": "Tab number from the last list, or title fragment."},
         },
         "required": ["action"],
     },

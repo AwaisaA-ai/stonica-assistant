@@ -229,7 +229,14 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 **Normal mode (default).** `browser_control` drives the visible Chrome/Edge
 window directly: `navigate`/`new_tab`/`search`/`youtube` open the site, and
 `scroll`/`type`/`click`/`screenshot`/tab actions act on that same window, so
-what Stonica does is always what you see. `computer_control` is for other apps
+what Stonica does is always what you see. An already-open site (YouTube,
+ChatGPT, DeepSeek) is reused instead of duplicated: `youtube` searches inside
+the existing YouTube tab, `navigate` switches to the matching tab, and only a
+site that is not open gets a new tab. `type` accepts `submit=true` to press
+Enter, `click` opens a video/link by its visible title (Chrome find bar, with
+an OCR fallback for wrapped titles), and `copy`/`page_text` first click the
+page body to focus it, then send Ctrl+A and Ctrl+C - so the copied text is the
+page text, ready to paste into Notepad. `computer_control` is for other apps
 (Notepad, Explorer), not web pages.
 
 **Playwright mode (opt-in).** Install the bundled Playwright MCP server when
