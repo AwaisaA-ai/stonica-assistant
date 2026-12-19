@@ -25,106 +25,6 @@ def _pyautogui():
     return pyautogui
 
 
-_PLAYWRIGHT_KEYS = {
-    "enter": "Enter",
-    "return": "Enter",
-    "tab": "Tab",
-    "esc": "Escape",
-    "escape": "Escape",
-    "backspace": "Backspace",
-    "delete": "Delete",
-    "del": "Delete",
-    "space": "Space",
-    "up": "ArrowUp",
-    "down": "ArrowDown",
-    "left": "ArrowLeft",
-    "right": "ArrowRight",
-    "home": "Home",
-    "end": "End",
-    "pageup": "PageUp",
-    "pagedown": "PageDown",
-    "f5": "F5",
-    "insert": "Insert",
-}
-
-
-def _active_browser_title() -> str:
-    """Title of the foreground window when it is a web browser, else ''."""
-    try:
-        import pygetwindow as gw
-
-        window = gw.getActiveWindow()
-        title = ((window.title if window else "") or "").strip()
-    except Exception:
-        return ""
-    low = title.lower()
-    suffixes = (
-        "google chrome",
-        "microsoft edge",
-        "microsoft\u200b edge",
-        "mozilla firefox",
-        "brave",
-        "opera",
-    )
-    return title if any(low.endswith(name) for name in suffixes) else ""
-
-
-def _route_to_playwright(action: str, parameters: dict) -> str | None:
-    """Send browser-page input to the Playwright tab while it is connected.
-
-    Without this, `computer_control` typed/pressed/scrolled in whichever OS
-    window happened to be in front even though the page was being driven in
-    the Playwright-controlled tab (blind typing, Enter going to another app,
-    empty screenshots). Returns None when no delegation applies.
-    """
-    try:
-        from actions import browser_control as bc
-
-        manager = bc._playwright_manager()
-    except Exception:
-        manager = None
-    if manager is None:
-        return None
-
-    if action in ("type", "smart_type", "paste"):
-        value = str(parameters.get("text") or "")
-        if not value:
-            return None
-        return bc.browser_control({"action": "type", "text": value})
-
-    if action in ("click", "double_click", "right_click"):
-        label = str(parameters.get("description") or parameters.get("text") or "").strip()
-        if label:
-            return bc.browser_control({"action": "click", "text": label})
-        return (
-            "The browser page is controlled by Playwright, so screen-coordinate "
-            "clicks can hit a different tab. Use browser_snapshot / browser_find "
-            "and browser_click(target=<ref>), or browser_control(action=click, "
-            "text='<visible text>')."
-        )
-
-    if action == "scroll":
-        return bc.browser_control(
-            {"action": "scroll", "direction": str(parameters.get("direction") or "down")}
-        )
-
-    if action in ("press", "key"):
-        key = str(parameters.get("key") or "").strip().lower()
-        mapped = _PLAYWRIGHT_KEYS.get(key)
-        if not mapped:
-            return None
-        out = str(
-            manager.call_tool(
-                "mcp__playwright__browser_press_key", {"key": mapped}, timeout=30.0
-            )
-            or ""
-        )
-        if out.startswith(("Error:", "MCP tool", "The '")):
-            return out
-        return f"Pressed {parameters.get('key')} on the Playwright page."
-    return None
-
-
 def _log(message: str, player=None) -> None:
     print(f"[Computer] {message}")
     if player is not None:
@@ -194,17 +94,6 @@ def computer_control(parameters: dict, player=None, session_memory=None) -> str:
     action = str(parameters.get("action") or "").strip().lower()
     if not action:
         return "Which computer action should I perform?"
-
-    # While Playwright controls the browser, browser-page input must go to that
-    # page, not to blind OS keystrokes in whichever window is in front.
-    if action in (
-        "type", "smart_type", "paste", "click", "double_click", "right_click",
-        "scroll", "press", "key",
-    ) and _active_browser_title():
-        routed = _route_to_playwright(action, parameters)
-        if routed is not None:
-            _log(routed, player)
-            return routed
 
     try:
         gui = _pyautogui()
@@ -344,10 +233,7 @@ TOOL = {
         "Direct mouse and keyboard control for apps and the desktop: type, "
         "click, double_click, right_click, hotkey, press (alias: key), scroll, "
         "move, wait, screenshot, focus_window, screen_find, screen_click, "
-        "random_data, user_data. When a browser window is in front and "
-        "Playwright is connected, type/click/scroll/key are forwarded to the "
-        "Playwright page automatically; otherwise use browser_control or the "
-        "mcp__playwright__browser_* tools for browser pages."
+        "random_data, user_data. Use browser_control for browser pages."
     ),
     "parameters": {
         "type": "OBJECT",

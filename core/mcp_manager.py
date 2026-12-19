@@ -15,11 +15,9 @@ between the two:
 
 Read-only by default: a server whose config says "read_only": true has every
 tool whose name looks like a write action hidden from the model AND refused at
-call time. A server can also list "allow_tools" (only these exist) or
-"exclude_tools" (hide exactly these), which is how the Playwright bridge keeps
-its DOM actions but never exposes code execution or file upload. The WhatsApp
-server that ships with this module exposes no send tools at all; the filters
-exist so a future server cannot quietly hand the model a "send" button.
+call time. The WhatsApp server that ships with this module exposes no send
+tools at all; the filter exists so a future server cannot quietly hand the
+model a "send" button.
 
 Design notes
 ------------
@@ -50,7 +48,6 @@ import sys
 import threading
 import time
 import traceback
-import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -123,124 +120,12 @@ _WRITE_TOKENS = frozenset(
         "copy",
         "schedule",
         "publish",
-        # Browser/UI actions are writes too: a read-only server may inspect a
-        # page (snapshot/find/get) but must not click, type, navigate or upload.
-        "click",
-        "type",
-        "fill",
-        "press",
-        "select",
-        "navigate",
-        "drag",
-        "upload",
     }
 )
 
 _NAME_SAFE = re.compile(r"[^A-Za-z0-9_]")
 _GEMINI_NAME_MAX = 64
 _RESULT_LIMIT = 12_000
-# Accessibility snapshots put the sidebar/history first and the actual main
-# content (including the chat input) at the very end. Truncating only the tail
-# cut that input off. Snapshot/find results get a larger budget and keep both
-# ends so the page's main controls survive truncation.
-_TOOL_RESULT_LIMITS = {
-    "browser_snapshot": 32_000,
-    "browser_find": 16_000,
-}
-_HEAD_TAIL_RESULTS = frozenset({"browser_snapshot", "browser_find"})
-_HEAD_KEEP = 4_000
-
-_PLAYWRIGHT_EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
-
-
-def _browser_user_data_dirs() -> dict[str, Path]:
-    home = Path.home()
-    if sys.platform == "win32":
-        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
-        return {
-            "chrome": local / "Google" / "Chrome" / "User Data",
-            "msedge": local / "Microsoft" / "Edge" / "User Data",
-        }
-    if sys.platform == "darwin":
-        support = home / "Library" / "Application Support"
-        return {
-            "chrome": support / "Google" / "Chrome",
-            "msedge": support / "Microsoft" / "Edge",
-        }
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    return {
-        "chrome": config / "google-chrome",
-        "msedge": config / "microsoft-edge",
-    }
-
-
-def _extension_profile(browser: str, user_data: Path | None = None) -> str | None:
-    """Name of the browser profile that has the Playwright Extension installed.
-
-    Prefers the profile Chrome/Edge last used (Local State -> profile.last_used),
-    then "Default", then any "Profile N".
-    """
-    if user_data is None:
-        user_data = _browser_user_data_dirs().get(browser)
-    if user_data is None or not user_data.is_dir():
-        return None
-    candidates: list[str] = []
-    try:
-        state = json.loads((user_data / "Local State").read_text(encoding="utf-8"))
-        last_used = str((state.get("profile") or {}).get("last_used") or "").strip()
-        if last_used:
-            candidates.append(last_used)
-    except Exception:
-        pass
-    candidates.append("Default")
-    try:
-        candidates.extend(
-            sorted(entry.name for entry in user_data.iterdir() if entry.is_dir())
-        )
-    except Exception:
-        pass
-    seen: set[str] = set()
-    for name in candidates:
-        if not name or name in seen or not name.startswith(("Default", "Profile ")):
-            continue
-        seen.add(name)
-        if (user_data / name / "Extensions" / _PLAYWRIGHT_EXTENSION_ID).is_dir():
-            return name
-    return None
-
-
-def _with_extension_profile(args: list[str]) -> list[str]:
-    """Point Playwright MCP at the profile that actually holds the extension.
-
-    With ``--extension`` Playwright opens/validates the "Default" Chrome
-    profile unless told otherwise, so a browser whose active profile is
-    "Profile 5" fails with "Playwright Extension not found in ...\\Default".
-    """
-    if "--extension" not in args:
-        return args
-    if any(
-        a == "--profile-dir-name" or a.startswith("--profile-dir-name=")
-        for a in args
-    ):
-        return args
-    if any(
-        a == "--cdp-endpoint" or a.startswith("--cdp-endpoint=") for a in args
-    ):
-        return args
-    browser = "chrome"
-    if "--browser" in args:
-        index = args.index("--browser")
-        if index + 1 < len(args):
-            browser = args[index + 1]
-    elif any(a.startswith("--browser=") for a in args):
-        browser = next(a.split("=", 1)[1] for a in args if a.startswith("--browser="))
-    if browser not in ("chrome", "msedge"):
-        return args
-    profile = _extension_profile(browser)
-    if profile:
-        return [*args, "--profile-dir-name", profile]
-    return args
-
 
 _DEFAULT_CONFIG: dict[str, Any] = {
     "webhook": {"port": 8770, "token": ""},
@@ -257,56 +142,6 @@ _DEFAULT_CONFIG: dict[str, Any] = {
             "read_only": True,
             "command": "python",
             "args": ["mcp_servers/whatsapp/server.py"],
-            "cwd": ".",
-            "env": {},
-        },
-        "playwright": {
-            # Opt-in. The normal browser_control path drives the visible Chrome
-            # window directly and handles everyday use; the Playwright
-            # extension adds DOM-level tools, enable it in config/mcp_servers.json
-            # when you want that mode.
-            "enabled": False,
-            "read_only": False,
-            "command": "npx.cmd",
-            # Extension mode drives the user's own Chrome tab group, so their
-            # existing logins (Gmail, portals, dashboards) just work. Narrow
-            # allowlist: DOM navigation/form tools only - no code execution
-            # exposed to the model, no cookie/storage writes, no file uploads,
-            # no browser close. browser_control uses an internal fixed
-            # browser_evaluate helper for scrolling and page text.
-            "args": [
-                "-y",
-                "@playwright/mcp@latest",
-                "--extension",
-                "--browser",
-                "chrome",
-                "--session-name",
-                "Stonica",
-                "--session-color",
-                "cyan",
-                "--timeout-action",
-                "10000",
-                "--timeout-navigation",
-                "60000",
-            ],
-            "allow_tools": [
-                "browser_navigate",
-                "browser_navigate_back",
-                "browser_snapshot",
-                "browser_find",
-                "browser_click",
-                "browser_type",
-                "browser_fill_form",
-                "browser_select_option",
-                "browser_press_key",
-                "browser_hover",
-                "browser_tabs",
-                "browser_take_screenshot",
-                "browser_wait_for",
-            ],
-            # npx checks the registry for @latest on every spawn, which can take
-            # a minute on a cold cache; the default 25s would time out.
-            "timeout": 120,
             "cwd": ".",
             "env": {},
         },
@@ -339,18 +174,6 @@ def _deep_merge(base: dict, incoming: dict) -> dict:
 def _safe_token(value: str) -> str:
     text = _NAME_SAFE.sub("_", (value or "").strip())
     return re.sub(r"_{2,}", "_", text).strip("_") or "server"
-
-
-def _alias_tool_name(name: str) -> str:
-    """Repair the doubled separator the model sometimes invents.
-
-    ``mcp__playwright__browser__snapshot`` -> ``mcp__playwright__browser_snapshot``.
-    """
-    text = str(name or "").strip()
-    parts = text.split("__")
-    if len(parts) == 4 and parts[0] == "mcp" and all(parts[1:]):
-        return f"mcp__{parts[1]}__{parts[2]}_{parts[3]}"
-    return text
 
 
 def _gemini_name(server: str, tool: str) -> str:
@@ -481,30 +304,7 @@ def _parameters_schema(schema: Any) -> dict:
     return converted
 
 
-def _truncate_result(text: str, tool_name: str = "") -> str:
-    """Keep tool output within budget without losing the useful end of a page.
-
-    Generic outputs keep their head. Page snapshots/find results keep the head
-    AND the tail (main content lives at the end of an accessibility tree) and
-    tell the model how to fetch a smaller slice with browser_find.
-    """
-    limit = _TOOL_RESULT_LIMITS.get(tool_name, _RESULT_LIMIT)
-    if len(text) <= limit:
-        return text
-    if tool_name in _HEAD_TAIL_RESULTS:
-        head = min(_HEAD_KEEP, limit // 4)
-        tail = limit - head
-        omitted = len(text) - head - tail
-        marker = (
-            f"\n…({omitted} chars omitted from the middle — use "
-            "mcp__playwright__browser_find with text or regex to locate a specific "
-            "element and its ref)…\n"
-        )
-        return text[:head] + marker + text[-tail:]
-    return text[:limit] + "\n…(truncated)"
-
-
-def _format_call_result(result: Any, tool_name: str = "") -> str:
+def _format_call_result(result: Any) -> str:
     """Flatten an MCP CallToolResult into text the model can read."""
     pieces: list[str] = []
     for block in getattr(result, "content", None) or []:
@@ -527,30 +327,9 @@ def _format_call_result(result: Any, tool_name: str = "") -> str:
         )
     if getattr(result, "isError", False):
         text = "Error: " + text
-    return _truncate_result(text, tool_name)
-
-
-def _exception_detail(exc: BaseException) -> str:
-    """Deepest readable message from an ExceptionGroup.
-
-    anyio wraps subprocess failures in a TaskGroup error whose str() is just
-    "unhandled errors in a TaskGroup (1 sub-exception)", which hid the real
-    cause (a missing command, a bad argument) from the log.
-    """
-    parts: list[str] = []
-
-    def walk(error: BaseException) -> None:
-        if isinstance(error, BaseExceptionGroup):
-            for sub in error.exceptions:
-                walk(sub)
-            return
-        text = str(error).strip()
-        # Some exceptions carry no message at all (TimeoutError, CancelledError);
-        # the type name is then the only thing that explains the failure.
-        parts.append(f"{type(error).__name__}: {text}" if text else type(error).__name__)
-
-    walk(exc)
-    return "; ".join(dict.fromkeys(parts)) or str(exc)
+    if len(text) > _RESULT_LIMIT:
+        text = text[:_RESULT_LIMIT] + "\n…(truncated)"
+    return text
 
 
 @dataclass
@@ -628,24 +407,6 @@ class _WebhookHandler(BaseHTTPRequestHandler):
 
     def log_message(self, _fmt: str, *_args: Any) -> None:
         return
-
-
-_active_manager_ref: weakref.ReferenceType["McpManager"] | None = None
-
-
-def active_manager() -> "McpManager | None":
-    """The running bridge, or None.
-
-    Lets a local tool share an MCP server's session: browser_control asks the
-    Playwright server to navigate, so navigation and the DOM tools (snapshot,
-    click, ...) use the *same* Chrome tab instead of opening two tabs.
-    """
-    manager = _active_manager_ref() if _active_manager_ref is not None else None
-    if manager is None:
-        return None
-    if manager._shutdown.is_set() or manager._loop is None:
-        return None
-    return manager
 
 
 class McpManager:
@@ -825,16 +586,13 @@ class McpManager:
     def start(self) -> None:
         """Start the webhook and the background loop. Calling it twice is a
         no-op, so callers do not need to track the state themselves."""
-        global _active_manager_ref
         if ClientSession is None:
             self._log("the 'mcp' package is missing — pip install mcp")
             self._ready.set()
             return
         if self._thread and self._thread.is_alive():
-            _active_manager_ref = weakref.ref(self)
             return
         self._start_webhook()
-        _active_manager_ref = weakref.ref(self)
         self._thread = threading.Thread(
             target=self._thread_main, name="stonica-mcp", daemon=True
         )
@@ -847,10 +605,7 @@ class McpManager:
     def stop(self, timeout: float = 6.0) -> None:
         """Ask the loop to shut down and close the webhook. Safe on a manager
         that was never started."""
-        global _active_manager_ref
         self._shutdown.set()
-        if _active_manager_ref is not None and _active_manager_ref() is self:
-            _active_manager_ref = None
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=timeout)
         if self._httpd is not None:
@@ -879,75 +634,9 @@ class McpManager:
         model. Never raises: failures come back as a readable message."""
         with self._lock:
             entry = self._tool_map.get(full_name)
-            if entry is None:
-                fixed = _alias_tool_name(full_name)
-                if fixed != full_name:
-                    full_name = fixed
-                    entry = self._tool_map.get(full_name)
         if entry is None:
             return f"Unknown MCP tool: {full_name}"
         state, original = entry
-        if not self._tool_allowed(state, original):
-            if state.read_only and self._looks_writeful(original):
-                return (
-                    f"MCP tool '{original}' is a write action and this server is "
-                    f"read-only. Refusing to run it."
-                )
-            return f"MCP tool '{original}' is not enabled for this server."
-        if state.session is None or self._loop is None:
-            return f"The '{state.name}' MCP server is not connected" + (
-                f": {state.error}" if state.error else "."
-            )
-
-        future = asyncio.run_coroutine_threadsafe(
-            self._call_async(state, original, dict(arguments or {})), self._loop
-        )
-        try:
-            return future.result(timeout=timeout)
-        except TimeoutError:
-            future.cancel()
-            return f"MCP tool '{original}' timed out after {timeout:.0f}s."
-        except Exception as exc:
-            self._log(f"{state.name}/{original} failed: {exc}")
-            return f"MCP tool '{original}' failed: {exc}"
-
-    def call_internal_tool(
-        self,
-        server: str,
-        tool: str,
-        arguments: dict | None = None,
-        timeout: float = 30.0,
-    ) -> str:
-        """Call a server tool that is deliberately NOT shown to the model.
-
-        Built-in actions (browser_control) use this for fixed helper calls on
-        the same live connection - e.g. Playwright's browser_evaluate to scroll
-        the Playwright tab or read its text. The allowlist still decides what
-        the model can call; helpers only bypass ``allow_tools``, never
-        ``read_only`` or ``exclude_tools``.
-        """
-        with self._lock:
-            state = self._servers.get(server)
-            original = ""
-            if state is not None:
-                original = next(
-                    (
-                        str(getattr(t, "name", "") or "")
-                        for t in state.tools
-                        if str(getattr(t, "name", "") or "") == tool
-                    ),
-                    "",
-                )
-        if state is None or not original:
-            return f"Unknown MCP tool: {server}/{tool}"
-        config = getattr(state, "config", None) or {}
-        excluded = config.get("exclude_tools") or []
-        if isinstance(excluded, str):
-            excluded = [excluded]
-        if original.lower() in {
-            str(x).strip().lower() for x in excluded if str(x).strip()
-        }:
-            return f"MCP tool '{original}' is not enabled for this server."
         if state.read_only and self._looks_writeful(original):
             return (
                 f"MCP tool '{original}' is a write action and this server is "
@@ -957,9 +646,9 @@ class McpManager:
             return f"The '{state.name}' MCP server is not connected" + (
                 f": {state.error}" if state.error else "."
             )
+
         future = asyncio.run_coroutine_threadsafe(
-            self._call_async(state, original, dict(arguments or {})),
-            self._loop,
+            self._call_async(state, original, dict(arguments or {})), self._loop
         )
         try:
             return future.result(timeout=timeout)
@@ -988,33 +677,6 @@ class McpManager:
     def _looks_writeful(tool_name: str) -> bool:
         tokens = [t for t in re.split(r"[^a-z0-9]+", (tool_name or "").lower()) if t]
         return any(token in _WRITE_TOKENS for token in tokens)
-
-    def _tool_allowed(self, state: "_ServerState", tool_name: str) -> bool:
-        """True when this tool may be shown to the model and called.
-
-        ``allow_tools`` is an allowlist (when present, nothing else exists),
-        ``exclude_tools`` is a denylist, and read-only still blocks anything
-        that looks like a write. Keys are case-insensitive.
-        """
-        name = (tool_name or "").strip().lower()
-        config = getattr(state, "config", None) or {}
-
-        def names(key: str) -> set[str]:
-            raw = config.get(key) or []
-            if isinstance(raw, str):
-                raw = [raw]
-            return {
-                str(item).strip().lower()
-                for item in raw
-                if str(item).strip()
-            }
-
-        allow = names("allow_tools")
-        if allow and name not in allow:
-            return False
-        if name in names("exclude_tools"):
-            return False
-        return not (state.read_only and self._looks_writeful(tool_name))
 
     # ── webhook ─────────────────────────────────────────────────────────────
 
@@ -1277,7 +939,6 @@ class McpManager:
         if command in ("python", "python3"):
             command = sys.executable
         args = [str(a) for a in (server_cfg.get("args") or [])]
-        args = _with_extension_profile(args)
         cwd = server_cfg.get("cwd")
         cwd_path = (self.base_dir / str(cwd)).resolve() if cwd else self.base_dir
         env = os.environ.copy()
@@ -1331,9 +992,8 @@ class McpManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            detail = _exception_detail(exc)
-            state.error = detail
-            self._log(f"{state.name}: failed — {detail}")
+            state.error = str(exc)
+            self._log(f"{state.name}: failed — {exc}")
         finally:
             state.session = None
             state.tools = []
@@ -1346,7 +1006,7 @@ class McpManager:
         if state.session is None:
             return f"The '{state.name}' MCP server is not connected."
         result = await state.session.call_tool(tool_name, arguments=args)
-        return _format_call_result(result, tool_name)
+        return _format_call_result(result)
 
     def _rebuild_declarations(self) -> None:
         """Caller holds self._lock."""
@@ -1359,7 +1019,7 @@ class McpManager:
                 original = str(getattr(tool, "name", "") or "").strip()
                 if not original:
                     continue
-                if not self._tool_allowed(state, original):
+                if state.read_only and self._looks_writeful(original):
                     continue
                 full = _gemini_name(state.name, original)
                 if full in tool_map:

@@ -1,1422 +1,1464 @@
-"""
-Browser control for Chrome/Edge.
-
-Navigation and search open a URL directly (reliable, no focus race). In-page
-work — scrolling, clicking a visible link, switching tabs — uses keyboard
-shortcuts and OCR through pyautogui. Nothing here types into a password field
-unless the user explicitly asked for it.
-"""
-
+# actions/browser_control.py
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import platform
 import re
+import subprocess
 import time
-import webbrowser
-from pathlib import Path
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
-_SYSTEM = platform.system()
+_SYS = platform.system()
+_IS_WIN = _SYS == "Windows"
+_pyautogui = None
+_pygetwindow = None
+_uia_desktop = None
+
+_TAB_WORDS = {
+    "newtab",
+    "new tab",
+    "new_tab",
+    "nayi tab",
+    "naya tab",
+    "tab",
+    "blank",
+    "about:blank",
+}
+_TAB_STOPWORDS = {
+    "tab",
+    "tabs",
+    "wali",
+    "wala",
+    "wale",
+    "page",
+    "pe",
+    "par",
+    "me",
+    "mein",
+    "the",
+    "please",
+    "kholo",
+    "karo",
+    "open",
+    "switch",
+    "jao",
+    "aao",
+    "number",
+    "no",
+    "result",
+    "results",
+    "link",
+}
+
+# When the model sends a bare name with no dot and no space, these are the
+# sites it almost certainly means — take the user straight there instead of
+# running it through Google.
+_BARE_DOMAINS = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "facebook": "https://www.facebook.com",
+    "instagram": "https://www.instagram.com",
+    "twitter": "https://twitter.com",
+    "x": "https://x.com",
+    "whatsapp": "https://web.whatsapp.com",
+    "wikipedia": "https://en.wikipedia.org",
+    "wiki": "https://en.wikipedia.org",
+    "github": "https://github.com",
+    "linkedin": "https://www.linkedin.com",
+    "reddit": "https://www.reddit.com",
+    "tiktok": "https://www.tiktok.com",
+    "maps": "https://www.google.com/maps",
+    "google map": "https://www.google.com/maps",
+    "google maps": "https://www.google.com/maps",
+    "google drive": "https://drive.google.com",
+    "google docs": "https://docs.google.com",
+    "chatgpt": "https://chatgpt.com",
+    "chat gpt": "https://chatgpt.com",
+    "netflix": "https://www.netflix.com",
+    "spotify": "https://open.spotify.com",
+    "telegram": "https://web.telegram.org",
+    "discord": "https://discord.com/app",
+    "amazon": "https://www.amazon.com",
+    "daraz": "https://www.daraz.pk",
+    "stackoverflow": "https://stackoverflow.com",
+    "stack overflow": "https://stackoverflow.com",
+    "outlook": "https://outlook.live.com",
+    "hotmail": "https://outlook.live.com",
+}
 
 
-def _url(value: str) -> str:
-    value = (value or "").strip().strip('"')
-    if not value:
-        return "https://www.google.com"
-    if value.startswith(("http://", "https://", "file://")):
-        return value
-    if "." in value and " " not in value:
-        return "https://" + value
-    return "https://www.google.com/search?q=" + quote_plus(value)
+def _import_automation():
+    global _pyautogui, _pygetwindow
+    if _pyautogui is None:
+        with contextlib.suppress(Exception):
+            import pyautogui as _pa
+
+            _pa.FAILSAFE = False
+            _pa.PAUSE = 0.02
+            _pyautogui = _pa
+    if _pygetwindow is None and _IS_WIN:
+        with contextlib.suppress(Exception):
+            import pygetwindow as _gw
+
+            _pygetwindow = _gw
+    return _pyautogui, _pygetwindow
 
 
-def _gui():
-    import pyautogui
+if _IS_WIN:
+    with contextlib.suppress(Exception):
+        import ctypes
 
-    pyautogui.FAILSAFE = False
-    pyautogui.PAUSE = 0.05
-    return pyautogui
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
 
 
-def _focus_browser() -> bool:
-    """Bring the browser window to the front, preferring the active one."""
-    try:
-        import pygetwindow as gw
+def _find_browser_window():
+    _, gw = _import_automation()
+    if gw is None:
+        return None
+    with contextlib.suppress(Exception):
+        for name in ("Google Chrome", "Chrome", "Chromium", "Microsoft Edge", "Edge"):
+            for w in gw.getWindowsWithTitle(name):
+                if any(k in (w.title or "").lower() for k in ("jarvis", "stonica")):
+                    continue
+                return w
+    return None
 
-        names = ("chrome", "edge", "firefox", "brave", "opera")
-        windows = [
-            window
-            for window in gw.getAllWindows()
-            if any(name in (window.title or "").lower() for name in names)
-        ]
-        if not windows:
-            return False
-        active = gw.getActiveWindow()
-        ordered = [w for w in windows if w is active] + [
-            w for w in windows if w is not active
-        ]
-        for window in ordered:
-            with contextlib.suppress(Exception):
-                if getattr(window, "isMinimized", False):
-                    window.restore()
-                window.activate()
-                time.sleep(0.25)
+
+def _current_tab_url_known() -> str:
+    """Best-effort address-bar URL; '' when it cannot be read (not free!)."""
+    return _current_url()
+
+
+def _current_tab_free() -> bool:
+    """True when the current tab shows nothing worth preserving.
+
+    'No URL readable' is NOT free — we refuse to overwrite an unknown page.
+    A new empty tab reports as free via its title.
+    """
+    url = (_current_tab_url_known() or "").lower()
+    title = ""
+    win = _find_browser_window()
+    if win is not None:
+        title = (win.title or "").lower().strip()
+    for pattern in (
+        "about:blank",
+        "about:newtab",
+        "chrome://newtab",
+        "chrome://new-tab",
+        "edge://newtab",
+        "edge://startpage",
+        "chrome-search://",
+    ):
+        if pattern in url:
             return True
-    except Exception:
-        pass
+    if title.startswith(("new tab", "start page", "untitled", "chrome home")):
+        return True
+    # Both unreadable -> treat the tab as occupied; never overwrite an unknown page.
     return False
 
 
-def _active_title() -> str:
-    try:
-        import pygetwindow as gw
-
-        window = gw.getActiveWindow()
-        return (window.title if window else "") or ""
-    except Exception:
-        return ""
-
-
-def _clean_title(title: str) -> str:
-    for suffix in (" - Google Chrome", " - Microsoft​ Edge", " - Microsoft Edge", " - Mozilla Firefox", " - Brave"):
-        if title.endswith(suffix):
-            title = title[: -len(suffix)]
-    return title.strip()
-
-
-_OPEN_DEDUPE_SECONDS = 3.0
-_MAX_PW_TABS = 8
-_HOST_ALIASES = {
-    # chat.openai.com redirects to chatgpt.com, so both are the same site.
-    "chat.openai.com": "chatgpt.com",
-}
-_last_open = {"url": "", "at": 0.0}
-
-
-def _canonical_host(host: str) -> str:
-    host = (host or "").strip().lower().strip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    return _HOST_ALIASES.get(host, host)
-
-
-def _url_key(value: str) -> str:
-    """Comparison key for tabs/URLs: alias hosts, no www/trailing slash/fragment."""
-    raw = (value or "").strip().strip('"')
-    if not raw or raw.startswith(
-        ("about:", "chrome:", "chrome-error:", "file:", "javascript:", "data:")
-    ):
-        return raw.lower().rstrip("/")
-    try:
-        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
-    except ValueError:
-        return raw.lower().rstrip("/")
-    host = _canonical_host(parsed.hostname or "")
-    if not host:
-        return raw.lower().rstrip("/")
-    port = ""
-    with contextlib.suppress(ValueError):
-        if parsed.port and parsed.port not in (80, 443):
-            port = f":{parsed.port}"
-    path = (parsed.path or "").rstrip("/")
-    query = f"?{parsed.query}" if parsed.query else ""
-    return f"{host}{port}{path}{query}"
-
-
-def _already_opened(url: str) -> bool:
-    key = _url_key(url)
-    return (
-        bool(key)
-        and _last_open["url"] == key
-        and (time.monotonic() - float(_last_open["at"])) < _OPEN_DEDUPE_SECONDS
-    )
-
-
-def _remember_opened(url: str) -> None:
-    _last_open["url"] = _url_key(url)
-    _last_open["at"] = time.monotonic()
-
-
-def _split_url(value: str) -> tuple[str, str, str]:
-    """(canonical host, path without trailing slash, query) for http(s) URLs."""
-    raw = (value or "").strip().strip('"')
-    if not raw or raw.startswith(
-        ("about:", "chrome:", "chrome-error:", "file:", "javascript:", "data:")
-    ):
-        return "", "", ""
-    try:
-        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
-    except ValueError:
-        return "", "", ""
-    return (
-        _canonical_host(parsed.hostname or ""),
-        (parsed.path or "").rstrip("/"),
-        parsed.query,
-    )
-
-
-def _url_host(value: str) -> str:
-    return _split_url(value)[0]
-
-
-def _is_site_root(value: str) -> bool:
-    host, path, query = _split_url(value)
-    return bool(host) and not path and not query
-
-
-def _find_open_tab(rows: list[dict], target: str, same_site: bool = False) -> dict | None:
-    """Existing Playwright tab already showing `target`, preferring the current one.
-
-    Exact canonical URL wins. A root URL ("https://chat.deepseek.com") or a
-    new_tab request also matches any tab on the same site, because a site with
-    a conversation open (chat.deepseek.com/a/chat/s/...) is still that site
-    and must not be duplicated.
-    """
-    key = _url_key(target)
-    if not key:
-        return None
-    matches = [row for row in rows if _url_key(row.get("url", "")) == key]
-    if not matches and (same_site or _is_site_root(target)):
-        host = _url_host(target)
-        if host:
-            matches = [row for row in rows if _url_host(row.get("url", "")) == host]
-    return next((r for r in matches if r.get("current")), matches[0] if matches else None)
-
-
-def _open(url: str, new_tab: bool = False) -> None:
-    if new_tab:
-        webbrowser.open_new_tab(url)
-    else:
-        webbrowser.open(url, new=2)
-
-
-def _playwright_manager():
-    """The running MCP bridge when the Playwright tools are ready, else None."""
-    try:
-        from core import mcp_manager
-
-        manager = mcp_manager.active_manager()
-        if manager is None:
-            return None
-        names = {d.get("name") for d in manager.tool_declarations()}
-        if "mcp__playwright__browser_navigate" in names:
-            return manager
-    except Exception:
-        pass
-    return None
-
-
-def _playwright_open(url: str, new_tab: bool = False) -> tuple[str, bool]:
-    """Open url in the Playwright-controlled Chrome tab, reusing existing tabs.
-
-    Returns (message, success). An empty message means Playwright is not
-    available and the caller may fall back to webbrowser. When Playwright IS
-    available we never fall back on error: mixing the two openers is what
-    produced duplicate tabs. A site that already has a tab is selected instead
-    of navigated or opened again, so redirects/aliases cannot pile up tabs.
-    """
-    manager = _playwright_manager()
-    if manager is None:
-        return "", False
-    raw_tabs = _pw_tabs(manager, "list")
-    rows = [] if _is_tool_error(raw_tabs) else _parse_tabs(raw_tabs)
-    match = _find_open_tab(rows, url, same_site=new_tab)
-    if match is not None:
-        out = _pw_tabs(manager, "select", index=match["index"])
-        if _is_tool_error(out):
-            return out, False
-        return (
-            f"{url} is already open in tab {match['index']} ({match['title']}). "
-            "Switched to that tab instead of opening another one."
-        ), True
-    if new_tab:
-        if len(rows) >= _MAX_PW_TABS:
-            return (
-                f"There are already {len(rows)} Playwright tabs open; not opening another. "
-                "Use browser_control(action=switch_tab, tab=...) to pick one, or close_tab first."
-            ), False
-        result = manager.call_tool(
-            "mcp__playwright__browser_tabs",
-            {"action": "new", "url": url},
-            timeout=90.0,
-        )
-    else:
-        result = manager.call_tool(
-            "mcp__playwright__browser_navigate",
-            {"url": url},
-            timeout=90.0,
-        )
-    text = str(result or "(no output)")
-    ok = not text.startswith(("Error:", "MCP tool", "The '"))
-    return text, ok
-
-
-_TAB_LINE = re.compile(
-    r"^\s*-\s*(\d+):\s*(\(current\)\s*)?\[(.*?)\]\((.*?)\)\s*$", re.MULTILINE
-)
-
-
-def _parse_tabs(output: str) -> list[dict]:
-    """Parse Playwright browser_tabs(list) output into tab rows."""
-    rows: list[dict] = []
-    for match in _TAB_LINE.finditer(output or ""):
-        rows.append(
-            {
-                "index": int(match.group(1)),
-                "current": bool(match.group(2)),
-                "title": (match.group(3) or "").strip(),
-                "url": (match.group(4) or "").strip(),
-            }
-        )
-    return rows
-
-
-def _tab_match(rows: list[dict], wanted: str) -> dict | None:
-    """Find a tab by index or by title/URL substring.
-
-    A number only ever means that exact list index. If it is not in the list
-    (e.g. a stale number after another tab was closed) return None instead of
-    falling through to a substring search, which used to close a random tab
-    whose URL happened to contain the digit.
-    """
-    wanted = (wanted or "").strip()
-    if not wanted:
-        return None
-    if wanted.isdigit():
-        for row in rows:
-            if row["index"] == int(wanted):
-                return row
-        return None
-    needle = wanted.lower()
-    for row in rows:
-        if needle in row["title"].lower() or needle in row["url"].lower():
-            return row
-    return None
-
-
-def _tab_list_text(rows: list[dict]) -> str:
-    if not rows:
-        return "No Playwright tabs are open."
-    lines = ["Playwright-controlled tabs (use the number or a title with switch_tab):"]
-    for row in rows:
-        current = " (current)" if row["current"] else ""
-        lines.append(f"{row['index']}.{current} {row['title']} - {row['url']}")
-    return "\n".join(lines)
-
-
-def _pw_tabs(manager, action: str, **kwargs) -> str:
-    args = {"action": action, **kwargs}
-    return str(manager.call_tool("mcp__playwright__browser_tabs", args, timeout=30.0) or "")
-
-
-def _is_tool_error(text: str) -> bool:
-    return text.startswith(("Error:", "MCP tool", "The '"))
-
-
-# ── Playwright-mode page helpers ────────────────────────────────────────────
-# Everything below drives the Playwright-controlled tab itself, so the result
-# never depends on which OS window happens to be in the foreground.
-
-_ELEMENT_RE = re.compile(
-    r"^\s*-\s+([A-Za-z]+)(?:\s+\"([^\"]*)\")?(.*?)\[ref=(e\d+)\](.*)$", re.MULTILINE
-)
-_EDITABLE_ROLES = {"textbox", "searchbox", "combobox"}
-_CLICK_ROLES = {
-    "link", "button", "menuitem", "menuitemcheckbox", "menuitemradio", "tab",
-    "option", "checkbox", "radio", "switch", "combobox",
-}
-_EDITABLE_FIND = {
-    "regex": "/textbox|searchbox|combobox|editable|contenteditable/i",
-    "maxResults": 8,
-}
-_PAGE_TEXT_JS = (
-    "((document.querySelector('main') && document.querySelector('main').innerText.trim()) "
-    "|| document.body.innerText)"
-)
-
-
-def _pw_elements(text: str) -> list[dict]:
-    """Parse accessibility snapshot/find lines into {role, name, ref, flags}."""
-    rows: list[dict] = []
-    for match in _ELEMENT_RE.finditer(text or ""):
-        rows.append(
-            {
-                "role": match.group(1).lower(),
-                "name": (match.group(2) or "").strip(),
-                "ref": match.group(4),
-                "flags": (match.group(3) or "") + " " + (match.group(5) or ""),
-            }
-        )
-    return rows
-
-
-def _pw_internal(manager, tool: str, arguments: dict, timeout: float = 30.0) -> str:
-    helper = getattr(manager, "call_internal_tool", None)
-    if helper is None:
-        return ""
-    return str(helper("playwright", tool, arguments, timeout=timeout) or "")
-
-
-def _pw_eval(manager, expression: str, timeout: float = 30.0) -> str:
-    """Run a fixed expression in the Playwright tab and return its value text."""
-    raw = _pw_internal(
-        manager, "browser_evaluate", {"function": f"() => ({expression})"}, timeout=timeout
-    )
-    if not raw:
-        return "Page scripting is not available on this Playwright server."
-    if _is_tool_error(raw):
-        return raw
-    match = re.search(r"### Result\s*\n(.*?)(?:\n### |\Z)", raw, re.DOTALL)
-    value = (match.group(1) if match else raw).strip()
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        with contextlib.suppress(ValueError):
-            value = json.loads(value)
-    return str(value)
-
-
-def _pw_editable(manager) -> tuple[str, str]:
-    """(ref, label) of the page's editable input; ('', reason) if none."""
-    raw = str(
-        manager.call_tool("mcp__playwright__browser_find", _EDITABLE_FIND, timeout=45.0) or ""
-    )
-    if _is_tool_error(raw):
-        return "", raw
-    rows = [r for r in _pw_elements(raw) if r["role"] in _EDITABLE_ROLES]
-    if not rows:
-        snap = str(
-            manager.call_tool(
-                "mcp__playwright__browser_snapshot", {"depth": 14}, timeout=45.0
-            )
-            or ""
-        )
-        if not _is_tool_error(snap):
-            rows = [r for r in _pw_elements(snap) if r["role"] in _EDITABLE_ROLES]
-    if not rows:
-        return "", (
-            "No editable input was found on the Playwright page. Open the site or "
-            "use browser_snapshot / browser_find to find the input's ref, then call "
-            "browser_type(target=<ref>, text=...)."
-        )
-    chosen = next((r for r in rows if "[active]" in r["flags"]), None)
-    if chosen is None:
-        chosen = next((r for r in rows if r["name"]), rows[0])
-    return chosen["ref"], chosen["name"] or chosen["role"]
-
-
-def _pw_click_text(manager, needle: str) -> str:
-    """Click the best matching link/button by its visible text via Playwright."""
-    raw = str(
-        manager.call_tool(
-            "mcp__playwright__browser_find",
-            {"text": needle, "maxResults": 6},
-            timeout=45.0,
-        )
-        or ""
-    )
-    if _is_tool_error(raw):
-        return raw
-    if "No matches found" in raw or not raw.strip():
-        return f"I could not find '{needle}' on the page."
-    rows = [r for r in _pw_elements(raw) if r["name"]]
-    low = needle.lower()
-    named = [r for r in rows if low in r["name"].lower()]
-    pool = named or rows
-    if not pool:
-        return f"I found '{needle}' in the page markup but not as a clickable element."
-    clickable = [r for r in pool if r["role"] in _CLICK_ROLES]
-    candidates = clickable or pool
-
-    def rank(row: dict) -> tuple:
-        name = row["name"].lower()
-        return (name != low, row["role"] not in _CLICK_ROLES, len(row["name"]))
-
-    chosen = min(candidates, key=rank)
-    out = str(
-        manager.call_tool(
-            "mcp__playwright__browser_click",
-            {"target": chosen["ref"], "element": chosen["name"]},
-            timeout=45.0,
-        )
-        or ""
-    )
-    if _is_tool_error(out):
-        return out
-    return f"Clicked '{chosen['name']}' on the Playwright page."
-
-
-def _pw_scroll(manager, direction: str) -> str:
-    if direction in ("top", "home"):
-        expr = "window.scrollTo(0, 0), 'top'"
-    elif direction in ("bottom", "end"):
-        expr = (
-            "window.scrollTo(0, Math.max(document.documentElement.scrollHeight, "
-            "document.body ? document.body.scrollHeight : 0)), 'bottom'"
-        )
-    elif direction == "up":
-        expr = "window.scrollBy(0, -Math.round(window.innerHeight * 0.85)), 'up'"
-    else:
-        expr = "window.scrollBy(0, Math.round(window.innerHeight * 0.85)), 'down'"
-    out = _pw_eval(manager, expr)
-    if _is_tool_error(out):
-        return out
-    return f"Scrolled {direction} in the Playwright tab."
-
-
-def _pw_page_text(manager) -> tuple[str, str]:
-    """(visible main text, error) from the Playwright tab."""
-    text = _pw_eval(manager, _PAGE_TEXT_JS, timeout=45.0)
-    if _is_tool_error(text) or text.startswith("Page scripting is not available"):
-        return "", text
-    text = (text or "").strip()
-    if not text:
-        return "", "The Playwright page has no readable text yet."
-    return text, ""
-
-
-def _set_clipboard(value: str) -> str:
-    try:
-        import tkinter as tk
-
-        root = tk.Tk()
-        try:
-            root.withdraw()
-            root.clipboard_clear()
-            root.clipboard_append(value)
-            root.update()
-        finally:
-            root.destroy()
-        return ""
-    except Exception:
-        try:
-            import pyperclip
-
-            pyperclip.copy(value)
-            return ""
-        except Exception as exc:
-            return str(exc)
-
-
-def _browser_control_playwright(action: str, parameters: dict, manager) -> str | None:
-    """Handle actions that live entirely in the Playwright tab.
-
-    Returns None when the action is not one of these (the caller keeps the
-    normal OS-level path). Using Playwright for scroll/screenshot/type/click
-    removes the old split-brain where navigation went to the Playwright tab
-    but typing/scrolling went to whatever Chrome window was in front.
-    """
-    text = str(parameters.get("text") or "").strip()
-    description = str(parameters.get("description") or "").strip()
-    direction = str(parameters.get("direction") or "down").lower()
-
-    if action == "scroll":
-        return _pw_scroll(manager, direction)
-
-    if action in ("type", "fill"):
-        value = text or str(parameters.get("query") or "").strip()
-        if not value:
-            return "What should I type?"
-        ref, label = _pw_editable(manager)
-        if not ref:
-            return label
-        submit = bool(parameters.get("submit"))
-        out = str(
-            manager.call_tool(
-                "mcp__playwright__browser_type",
-                {"target": ref, "text": value, "submit": submit},
-                timeout=60.0,
-            )
-            or ""
-        )
-        if _is_tool_error(out):
-            return out
-        if submit:
-            return f"Typed '{value}' into the page input ({label}) and pressed Enter."
-        return (
-            f"Typed '{value}' into the page input ({label}). Not submitted yet - "
-            "use browser_control(action=type, submit=true), the Send button or "
-            "browser_press_key('Enter') to submit."
-        )
-
-    if action in ("open_link", "click"):
-        needle = text or description or str(parameters.get("query") or "").strip()
-        if not needle:
-            return "Which link or button should I click?"
-        return _pw_click_text(manager, needle)
-
-    if action == "screenshot":
-        result = str(
-            manager.call_tool(
-                "mcp__playwright__browser_take_screenshot",
-                {"scale": "css"},
-                timeout=45.0,
-            )
-            or ""
-        )
-        if _is_tool_error(result):
-            return result
-        saved = ""
-        match = re.search(r"\]\(([^)]+\.(?:png|jpe?g|webp))\)", result)
-        if match:
-            path = Path(match.group(1))
-            if not path.is_absolute():
-                base = Path(getattr(manager, "base_dir", Path.cwd()) or Path.cwd())
-                path = (base / path).resolve()
-            saved = str(path)
-        return (
-            f"Saved a Playwright screenshot to {saved}."
-            if saved
-            else "Saved a Playwright screenshot of the page."
-        )
-
-    if action == "page_text":
-        page_text, err = _pw_page_text(manager)
-        if err:
-            return err
-        limit = 8_000
-        if len(page_text) > limit:
-            page_text = page_text[:limit] + "\n…(page text truncated)"
-        return "Page text:\n" + page_text
-
-    if action == "copy":
-        value = text
-        if not value:
-            value, err = _pw_page_text(manager)
-            if err:
-                return err
-        err = _set_clipboard(value)
-        if err:
-            return f"I could not copy the text to the clipboard: {err}"
-        return (
-            f"Copied {len(value)} characters of page text to the clipboard. "
-            "Switch to the app (e.g. Notepad), press Ctrl+A, Backspace, then Ctrl+V."
-        )
-
-    if action == "back":
-        return str(
-            manager.call_tool("mcp__playwright__browser_navigate_back", {}, timeout=45.0)
-            or ""
-        )
-
-    if action in ("refresh", "reload"):
-        url = _pw_eval(manager, "location.href")
-        if not url or _is_tool_error(url) or not url.startswith(("http://", "https://")):
-            return "I could not read the current page URL to refresh it."
-        return str(
-            manager.call_tool("mcp__playwright__browser_navigate", {"url": url}, timeout=60.0)
-            or ""
-        )
-
-    if action == "forward":
-        out = _pw_eval(manager, "(history.forward(), 'forward')")
-        if _is_tool_error(out):
-            return out
-        return "Went forward in the Playwright tab's history."
-
-    if action in ("submit", "enter", "press_enter"):
-        out = str(
-            manager.call_tool(
-                "mcp__playwright__browser_press_key", {"key": "Enter"}, timeout=30.0
-            )
-            or ""
-        )
-        if _is_tool_error(out):
-            return out
-        return "Pressed Enter on the Playwright page."
-
-    return None
-
-
-# ── Normal (OS-level) browser helpers ────────────────────────────────────
-# Without Playwright the visible Chrome window is driven with keyboard and
-# mouse. Tabs are enumerated in toolbar order (Ctrl+1 then Ctrl+Tab) and their
-# URLs are read from the omnibox, so an already-open site (YouTube, DeepSeek,
-# ChatGPT) is reused instead of spawning duplicate tabs through webbrowser.open.
-
-_URL_PROBE = "\x00stonica-url-probe\x00"
-_BLANK_URL_PREFIXES = (
-    "about:blank",
-    "chrome://newtab",
-    "edge://newtab",
-    "chrome-search://",
-    "chrome://welcome",
-)
-
-
-def _get_clipboard() -> str:
-    try:
-        import tkinter as tk
-
-        root = tk.Tk()
-        try:
-            root.withdraw()
-            value = root.clipboard_get()
-        except tk.TclError:
-            value = ""
-        finally:
-            root.destroy()
-        return value or ""
-    except Exception:
-        try:
-            import pyperclip
-
-            return pyperclip.paste() or ""
-        except Exception:
-            return ""
-
-
-def _is_blank_tab(url: str, title: str = "") -> bool:
-    if (title or "").strip().lower() in ("new tab", "about:blank"):
-        return True
-    low = (url or "").strip().lower()
-    return (not low) or low.startswith(_BLANK_URL_PREFIXES)
-
-
-def _switch_os_tab(gui, index: int, total: int) -> bool:
-    """Switch to a 1-based tab index in Chrome/Edge/Firefox toolbar order."""
-    if index < 1 or index > total:
+def _focus_window(win):
+    if win is None:
         return False
-    if index <= 8:
-        gui.hotkey("ctrl", str(index))
-    elif index == total:
-        gui.hotkey("ctrl", "9")
-    else:
-        gui.hotkey("ctrl", "1")
-        time.sleep(0.25)
-        for _ in range(index - 1):
-            gui.hotkey("ctrl", "tab")
-            time.sleep(0.18)
-    time.sleep(0.25)
-    return True
-
-
-def _current_tab_url(gui) -> str:
-    """Read the active tab's URL through the omnibox (Ctrl+L, Ctrl+C, Esc)."""
-    if _set_clipboard(_URL_PROBE):
-        return ""
-    gui.hotkey("ctrl", "l")
-    time.sleep(0.12)
-    gui.hotkey("ctrl", "c")
-    time.sleep(0.15)
-    value = _get_clipboard().strip()
-    gui.press("esc")
-    time.sleep(0.12)
-    if not value or value == _URL_PROBE:
-        return ""
-    return value
-
-
-def _scan_os_tabs(gui, limit: int = 12) -> list[dict]:
-    """Every open browser tab as {index, title, url, current} in order."""
-    saved_clip = _get_clipboard()
-    rows: list[dict] = []
     try:
-        start_url = _current_tab_url(gui)
-        start_title = _clean_title(_active_title())
-        gui.hotkey("ctrl", "1")
-        time.sleep(0.35)
-        first_key = None
-        for i in range(max(1, limit)):
-            title = _clean_title(_active_title()) or f"Tab {i + 1}"
-            url = _current_tab_url(gui)
-            key = (title, url)
-            if i == 0:
-                first_key = key
-            elif key == first_key:
-                break
-            rows.append(
-                {"index": i + 1, "title": title, "url": url, "current": False}
-            )
-            gui.hotkey("ctrl", "tab")
+        if getattr(win, "isMinimized", False):
+            win.restore()
             time.sleep(0.25)
-    finally:
+        win.activate()
+        time.sleep(0.35)
+        return True
+    except Exception:
+        return False
+
+
+def _minimize_assistant():
+    _, gw = _import_automation()
+    if gw is None:
+        return
+    with contextlib.suppress(Exception):
+        for name in ("Stonica", "STONICA", "Jarvis", "JARVIS", "MyJarvis", "MARK LIV"):
+            for w in gw.getWindowsWithTitle(name):
+                if not getattr(w, "isMinimized", False):
+                    w.minimize()
+                    time.sleep(0.15)
+
+
+# ── Tabs ─────────────────────────────────────────────────────────────────────
+# Chrome exposes its tab strip through UI Automation, so we can read real tab
+# titles and jump straight to one instead of cycling blindly with Ctrl+Tab.
+
+
+def _uia_window():
+    """The open Chrome/Edge window as a pywinauto UIA wrapper, or None."""
+    global _uia_desktop
+    if _uia_desktop is None:
+        try:
+            from pywinauto import Desktop
+
+            _uia_desktop = Desktop(backend="uia")
+        except Exception:
+            _uia_desktop = False
+    if not _uia_desktop:
+        return None
+    with contextlib.suppress(Exception):
+        for w in _uia_desktop.windows():
+            t = (w.window_text() or "").lower()
+            if "google chrome" in t or "microsoft edge" in t or "chromium" in t:
+                return w
+    return None
+
+
+def _clean_tab_title(title):
+    t = (title or "").strip()
+    for suffix in (" - Google Chrome", " - Microsoft Edge", " - Chromium"):
+        if t.endswith(suffix):
+            t = t[: -len(suffix)]
+    # Chrome appends " - Memory usage - 571 MB" in some UIA builds
+    idx = t.rfind(" - Memory usage - ")
+    if idx != -1:
+        t = t[:idx]
+    return t.strip()
+
+
+def _tab_titles():
+    """Real tab titles from UI Automation (fallback: keyboard walk)."""
+    w = _uia_window()
+    if w is not None:
         with contextlib.suppress(Exception):
-            _set_clipboard(saved_clip)
-    current_index = None
-    for row in rows:
-        if row["url"] == start_url and row["title"] == start_title:
-            current_index = row["index"]
-            break
-    if current_index is None:
-        for row in rows:
-            if row["url"] == start_url:
-                current_index = row["index"]
-                break
-    if current_index is None:
-        current_index = 1
-    for row in rows:
-        row["current"] = row["index"] == current_index
-    if rows and current_index != 1:
-        _switch_os_tab(gui, current_index, len(rows))
-    return rows
+            tabs = w.descendants(control_type="TabItem")
+            titles = [_clean_tab_title(t.window_text()) for t in tabs]
+            if titles:
+                return titles
+    return _tab_titles_keyboard()
 
 
-def _os_tab_list_text(rows: list[dict]) -> str:
-    if not rows:
-        return "No browser tabs are open."
-    lines = ["Open browser tabs:"]
-    for row in rows:
-        current = " (current)" if row.get("current") else ""
-        title = row.get("title") or "(untitled)"
-        url = row.get("url") or ""
-        lines.append(
-            f"{row['index']}.{current} {title}" + (f" - {url}" if url else "")
-        )
-    return "\n".join(lines)
-
-
-def _navigate_current_tab(gui, url: str) -> None:
-    """Load a URL in the active tab via the address bar (no new tab)."""
-    gui.hotkey("ctrl", "l")
-    time.sleep(0.18)
-    try:
-        url.encode("ascii")
-        gui.write(url, interval=0.01)
-    except UnicodeEncodeError:
-        _set_clipboard(url)
-        gui.hotkey("ctrl", "v")
-    time.sleep(0.12)
-    gui.press("enter")
-    time.sleep(0.45)
-
-
-def _open_new_os_tab(gui, url: str = "") -> None:
-    gui.hotkey("ctrl", "t")
-    time.sleep(0.4)
-    if url:
-        _navigate_current_tab(gui, url)
-
-
-def _os_navigate(url: str) -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    match = _find_open_tab(rows, url, same_site=False)
-    if match is not None:
-        current = next((r for r in rows if r.get("current")), None)
-        if current is None or current["index"] != match["index"]:
-            _switch_os_tab(gui, match["index"], len(rows))
-        if _url_key(match["url"]) != _url_key(url) and not _is_site_root(url):
-            _navigate_current_tab(gui, url)
-            return (
-                f"Opened {url} in existing tab {match['index']} ({match['title']})."
-            )
-        return (
-            f"{url} is already open in tab {match['index']} ({match['title']}). "
-            "Switched to that tab instead of opening another one."
-        )
-    current = next((r for r in rows if r.get("current")), None)
-    if current is not None and _is_blank_tab(current["url"], current["title"]):
-        _navigate_current_tab(gui, url)
-        return f"Opened {url}."
-    _open_new_os_tab(gui, url)
-    return f"Opened {url} in a new tab."
-
-
-def _os_search(term: str) -> str:
-    target = "https://www.google.com/search?q=" + quote_plus(term)
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    match = _find_open_tab(rows, target, same_site=False)
-    if match is not None:
-        current = next((r for r in rows if r.get("current")), None)
-        if current is None or current["index"] != match["index"]:
-            _switch_os_tab(gui, match["index"], len(rows))
-        return f"Searched Google for '{term}' in existing tab {match['index']}."
-    current = next((r for r in rows if r.get("current")), None)
-    if current is not None and (
-        _is_blank_tab(current["url"], current["title"])
-        or (
-            _url_host(current["url"]) == "google.com"
-            and "/search" in (current["url"] or "")
-        )
-    ):
-        _navigate_current_tab(gui, target)
-        return f"Searched Google for '{term}'."
-    _open_new_os_tab(gui, target)
-    return f"Searched Google for '{term}'."
-
-
-def _os_youtube(term: str) -> str:
-    """Search YouTube inside the existing YouTube tab (never a duplicate tab)."""
-    target = "https://www.youtube.com/results?search_query=" + quote_plus(term)
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    match = _find_open_tab(rows, target, same_site=True)
-    if match is not None:
-        current = next((r for r in rows if r.get("current")), None)
-        if current is None or current["index"] != match["index"]:
-            _switch_os_tab(gui, match["index"], len(rows))
-        _navigate_current_tab(gui, target)
-        return (
-            f"Searching YouTube for '{term}' in existing tab {match['index']} "
-            f"({match['title']}). Results load in that same YouTube tab; then "
-            "scroll and click the video by its visible title."
-        )
-    current = next((r for r in rows if r.get("current")), None)
-    if current is not None and _is_blank_tab(current["url"], current["title"]):
-        _navigate_current_tab(gui, target)
-        return f"Searching YouTube for '{term}'."
-    _open_new_os_tab(gui, target)
-    return f"Searching YouTube for '{term}'."
-
-
-def _os_list_tabs() -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    if not rows:
-        return "I could not read the open tabs."
-    return _os_tab_list_text(rows)
-
-
-def _os_switch_tab(tab: str) -> str:
-    if not tab:
-        return "Which tab should I switch to?"
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    match = _tab_match(rows, tab)
-    if match is None:
-        return (
-            f"No browser tab matches '{tab}' in the current list. Nothing was "
-            "switched.\n" + _os_tab_list_text(rows)
-        )
-    _switch_os_tab(gui, match["index"], len(rows))
-    return f"Switched to tab {match['index']}: {match['title']}."
-
-
-def _os_close_tab(tab: str) -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    rows = _scan_os_tabs(gui)
-    if not rows:
-        return "No browser tabs are open. Nothing was closed."
-    if tab:
-        match = _tab_match(rows, tab)
-        if match is None:
-            return (
-                f"No browser tab matches '{tab}' in the current list. Nothing "
-                "was closed.\n" + _os_tab_list_text(rows)
-            )
-        _switch_os_tab(gui, match["index"], len(rows))
-    else:
-        match = next((r for r in rows if r.get("current")), rows[0])
-    gui.hotkey("ctrl", "w")
-    time.sleep(0.45)
-    if not _focus_browser():
-        return f"Closed tab {match['index']}: {match['title']}. The browser window is now closed."
-    remaining = _scan_os_tabs(gui)
-    return (
-        f"Closed tab {match['index']}: {match['title']}.\n"
-        "Tab numbers changed after closing - use this fresh list:\n"
-        + _os_tab_list_text(remaining)
-    )
-
-
-def _os_scroll(direction: str) -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    if direction in ("top", "home"):
-        gui.hotkey("ctrl", "home")
-    elif direction in ("bottom", "end"):
-        gui.hotkey("ctrl", "end")
-    else:
-        gui.press("pagedown" if direction == "down" else "pageup", presses=1)
-    return f"Scrolled {direction}."
-
-
-def _os_type(value: str, submit: bool = False) -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    if not value:
-        return "What should I type?"
-    gui = _gui()
-    gui.write(value, interval=0.02)
-    if submit:
-        time.sleep(0.15)
-        gui.press("enter")
-        return "Typed into the page and pressed Enter."
-    return (
-        "Typed into the page. Call browser_control(action=submit) to press Enter."
-    )
-
-
-def _os_submit() -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    _gui().press("enter")
-    return "Pressed Enter."
-
-
-def _os_click_candidates(needle: str) -> list[str]:
-    cleaned = re.sub(r"\s+", " ", needle or "").strip()
-    if not cleaned:
+def _tab_titles_keyboard():
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if pa is None or win is None:
         return []
-    words = cleaned.split()
-    candidates = [cleaned]
-    for count in (5, 4, 3, 2):
-        if len(words) > count:
-            phrase = " ".join(words[:count])
-            if phrase not in candidates:
-                candidates.append(phrase)
-    return candidates
+    start = _clean_tab_title(win.title or "")
+    if not start:
+        return []
+    titles = [start]
+    for _ in range(1, 25):
+        try:
+            pa.hotkey("ctrl", "tab")
+            time.sleep(0.3)
+            t = _clean_tab_title(win.title or "")
+        except Exception:
+            break
+        if not t or t == start:
+            break
+        titles.append(t)
+    return titles
 
 
-def _os_click_text(needle: str) -> str:
-    """Open a link/video by its visible text in the visible browser window.
+def _format_tab_list(titles):
+    return "Open tabs:\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(titles))
 
-    Uses Chrome's find bar (Ctrl+F): the match is highlighted, Escape returns
-    focus to the page and Enter activates the link it is in. The window title
-    is checked to confirm navigation; mismatched titles fall back to shorter
-    phrases and then to OCR clicking on the visible title.
-    """
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    before = _clean_title(_active_title())
-    for candidate in _os_click_candidates(needle):
-        gui.hotkey("ctrl", "f")
-        time.sleep(0.25)
-        gui.write(candidate, interval=0.02)
-        time.sleep(0.4)
-        gui.press("esc")
-        time.sleep(0.15)
-        gui.press("enter")
-        for _ in range(8):
+
+def _best_tab_match(query, titles):
+    q = (query or "").lower().strip()
+    if not q:
+        return None
+    best, best_score = None, 0.0
+    tokens = [t for t in re.split(r"\W+", q) if len(t) > 2 and t not in _TAB_STOPWORDS]
+    for i, title in enumerate(titles):
+        low = title.lower()
+        if q in low:
+            score = 100 + len(q)
+        else:
+            score = (
+                (60.0 * sum(1 for t in tokens if t in low) / len(tokens))
+                if tokens
+                else 0
+            )
+        if score > best_score:
+            best, best_score = i, score
+    return best if best_score >= 40 else None
+
+
+def _select_tab(idx, titles):
+    """Activate tab #idx (0-based). UIA select first, keyboard as fallback."""
+    w = _uia_window()
+    if w is not None:
+        try:
+            tabs = w.descendants(control_type="TabItem")
+            if 0 <= idx < len(tabs):
+                try:
+                    tabs[idx].select()
+                except Exception:
+                    tabs[idx].click_input()
+                time.sleep(0.35)
+                return True
+        except Exception:
+            pass
+    pa, _ = _import_automation()
+    if pa is None:
+        return False
+    with contextlib.suppress(Exception):
+        if idx < 8:
+            pa.hotkey("ctrl", str(idx + 1))
             time.sleep(0.35)
-            after = _clean_title(_active_title())
-            if after and after != before:
-                return f"Opened '{needle}'."
-    point = _find_text(needle)
-    if point is not None:
-        gui.click(point[0], point[1])
-        time.sleep(0.9)
-        after = _clean_title(_active_title())
-        if after and after != before:
-            return f"Opened '{needle}'."
-        return f"Clicked '{needle}'."
-    return f"I could not find '{needle}' on the page."
+            return True
+        if idx == 8:
+            pa.hotkey("ctrl", "9")
+            time.sleep(0.35)
+            return True
+    return False
 
 
-def _looks_like_page_text(text: str) -> bool:
-    if not text or len(text) < 20:
+def list_tabs():
+    win = _find_browser_window()
+    if win is None:
+        return "Chrome open nahi hai."
+    titles = _tab_titles()
+    if not titles:
+        return "Tab list nahi mil saki."
+    return _format_tab_list(titles)
+
+
+def switch_tab(tab):
+    """tab = 1-based number or a fragment of the tab title."""
+    win = _find_browser_window()
+    if win is None:
+        return "Chrome open nahi hai."
+    _minimize_assistant()
+    if not _focus_window(win):
+        return "Could not focus Chrome."
+    titles = _tab_titles()
+    if not titles:
+        return "Tab list nahi mil saki."
+    raw = str(tab or "").strip()
+    if not raw:
+        return _format_tab_list(titles)
+    m = re.fullmatch(
+        r"(?:tab\s*)?(?:no\.?\s*)?(\d+)(?:\s*(?:st|nd|rd|th))?(?:\s*tab)?", raw, re.I
+    )
+    if m:
+        num = int(m.group(1))
+        if not 1 <= num <= len(titles):
+            return f"Tab {num} nahi hai.\n{_format_tab_list(titles)}"
+        idx = num - 1
+    else:
+        idx = _best_tab_match(raw, titles)
+        if idx is None:
+            return f"'{raw}' jaisi tab nahi mili.\n{_format_tab_list(titles)}"
+    if _select_tab(idx, titles):
+        return f"Tab {idx + 1} pe aa gaya: {titles[idx]}"
+    return f"Tab switch fail hua: {titles[idx]}"
+
+
+def next_tab():
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if pa is None or win is None:
+        return "Chrome open nahi hai."
+    if not _focus_window(win):
+        return "Could not focus Chrome."
+    pa.hotkey("ctrl", "tab")
+    time.sleep(0.4)
+    return f"Agli tab: {_clean_tab_title(win.title or '')}"
+
+
+def prev_tab():
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if pa is None or win is None:
+        return "Chrome open nahi hai."
+    if not _focus_window(win):
+        return "Could not focus Chrome."
+    pa.hotkey("ctrl", "shift", "tab")
+    time.sleep(0.4)
+    return f"Pichli tab: {_clean_tab_title(win.title or '')}"
+
+
+def _paste_text(text):
+    """Clipboard paste (Ctrl+V) — Urdu/punctuation bhi theek jaata hai."""
+    pa, _ = _import_automation()
+    if pa is None:
         return False
-    if re.fullmatch(r"https?://\S+", text.strip()):
+    try:
+        import pyperclip
+
+        pyperclip.copy(text)
+        pa.hotkey("ctrl", "v")
+        time.sleep(0.15)
+        return True
+    except Exception:
+        pass  # fall through to typewrite
+    try:
+        pa.typewrite(text, interval=0.02)
+        time.sleep(0.15)
+        return True
+    except Exception:
         return False
+
+
+def _open_url_in_tab(url):
+    pa, _ = _import_automation()
+    if pa is None:
+        return "pyautogui unavailable."
+    if not url:
+        return "URL khali hai."
+    try:
+        pa.hotkey("ctrl", "l")
+        time.sleep(0.25)
+        pa.hotkey("ctrl", "a")
+        time.sleep(0.10)
+        _paste_text(url)
+        pa.press("enter")
+        time.sleep(0.6)
+        return f"Opened {url}"
+    except Exception as exc:
+        return f"Navigation failed: {exc}"
+
+
+def _embedded_url(url):
+    """Pull the real destination out of Google/Bing redirect links.
+
+    Google result links look like ``/url?q=https://en.wikipedia.org/...``.
+    Passing that straight to the address bar produces ``https:///url?q=...``
+    and Chrome shows an error page — which is exactly the failure seen when
+    trying to open a result link.
+    """
+    candidate = url
+    if candidate.startswith("//"):
+        candidate = "https:" + candidate
+    elif candidate.startswith("/"):
+        candidate = "https://www.google.com" + candidate
+    elif "://" not in candidate:
+        candidate = "https://" + candidate
+    try:
+        qs = parse_qs(urlparse(candidate).query)
+    except Exception:
+        return None
+    for key in ("q", "url", "uddg", "u"):
+        for value in qs.get(key, []):
+            value = unquote(value)
+            if value.startswith(("http://", "https://")):
+                return value
+    return None
+
+
+def _normalise_url(url):
+    url = (url or "").strip().strip("\"'")
+    if not url:
+        return ""
+
+    embedded = _embedded_url(url)
+    if embedded:
+        return embedded
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith(("http://", "https://", "file://")):
+        return url
+    if url.startswith("/"):
+        return "https://www.google.com" + url
+
+    low = url.lower()
+    if low in _BARE_DOMAINS:
+        return _BARE_DOMAINS[low]
+
+    if " " not in url:
+        first = low.split("/")[0]
+        if "." in first and not first.startswith("."):
+            return "https://" + url
+
+    # "<site> <query>" — search inside that site instead of Google
+    first, _, rest = low.partition(" ")
+    rest = url[len(first) :].strip()
+    if rest:
+        if first in ("youtube", "yt"):
+            return "https://www.youtube.com/results?search_query=" + quote_plus(rest)
+        if first in ("maps", "googlemap"):
+            return "https://www.google.com/maps/search/" + quote_plus(rest)
+        if first == "google" and rest.lower().startswith(("map ", "maps ")):
+            q = rest[4:] if rest.lower().startswith("map ") else rest[5:]
+            return "https://www.google.com/maps/search/" + quote_plus(q.strip())
+        if first in ("wikipedia", "wiki"):
+            return "https://en.wikipedia.org/w/index.php?search=" + quote_plus(rest)
+        if first == "tiktok":
+            return "https://www.tiktok.com/search?q=" + quote_plus(rest)
+        if first == "amazon":
+            return "https://www.amazon.com/s?k=" + quote_plus(rest)
+
+    return "https://www.google.com/search?q=" + quote_plus(url)
+
+
+def launch_chrome(url=None):
+    _minimize_assistant()
+    existing = _find_browser_window()
+    if existing is not None and _focus_window(existing):
+        if url:
+            return navigate(url, already_focused=True)
+        return "Chrome is already open — brought it to the front."
+    exe = None
+    for candidate in (
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ):
+        if os.path.exists(candidate):
+            exe = candidate
+            break
+    try:
+        if exe:
+            args = [exe]
+            if url:
+                args.append(url)
+            subprocess.Popen(args, shell=False)
+        elif _IS_WIN:
+            os.system(f'start "" chrome "{url or ""}"')
+        else:
+            subprocess.Popen(["google-chrome", url or ""], shell=False)
+    except Exception as exc:
+        return f"Could not launch Chrome: {exc}"
+    for _ in range(20):
+        time.sleep(0.25)
+        if _find_browser_window() is not None:
+            break
+    if url:
+        time.sleep(0.6)
+        return navigate(url, already_focused=True)
+    return "Chrome opened."
+
+
+def _host_of(url):
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except Exception:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _video_id_of(url):
+    m = re.search(
+        r"(?:v=|/shorts/|youtu\.be/|/embed/|/live/)([A-Za-z0-9_-]{11})",
+        url or "",
+    )
+    return m.group(1) if m else ""
+
+
+def _url_matches(expected, actual):
+    """Does the address bar show the page we asked for?"""
+    if not expected or not actual:
+        return False
+    eh, ah = _host_of(expected), _host_of(actual)
+    if not eh or eh != ah:
+        return False
+    ev, av = _video_id_of(expected), _video_id_of(actual)
+    if ev:
+        return ev == av
     return True
 
 
-def _os_page_clipboard(gui) -> tuple[str, str]:
-    """Focus the page body, select all and press Ctrl+C. Returns (text, error)."""
-    rect = None
-    try:
-        import pygetwindow as gw
-
-        window = gw.getActiveWindow()
-        if window and window.width > 200 and window.height > 200:
-            rect = (int(window.left), int(window.top), int(window.width), int(window.height))
-    except Exception:
-        rect = None
-    for fx, fy in ((0.9, 0.45), (0.5, 0.4), (0.5, 0.55)):
-        if rect is not None:
-            x = rect[0] + int(rect[2] * fx)
-            y = rect[1] + int(rect[3] * fy)
-        else:
-            try:
-                import pyautogui
-
-                width, height = pyautogui.size()
-                x, y = int(width * fx), int(height * fy)
-            except Exception:
-                return "", "I could not find the browser window area."
-        gui.click(x, y)
+def _wait_for_url(expected, timeout=2.5):
+    """Poll the address bar until it matches (or the deadline passes)."""
+    deadline = time.monotonic() + timeout
+    last = ""
+    while True:
+        try:
+            last = _current_url()
+        except Exception:
+            last = ""
+        if last and _url_matches(expected, last):
+            return last
+        if time.monotonic() >= deadline:
+            return last
         time.sleep(0.25)
-        if _set_clipboard(_URL_PROBE):
-            return "", "I could not access the clipboard."
-        gui.hotkey("ctrl", "a")
-        time.sleep(0.2)
-        gui.hotkey("ctrl", "c")
-        time.sleep(0.5)
-        text = _get_clipboard().strip()
-        if text == _URL_PROBE:
-            continue
-        if _looks_like_page_text(text):
-            return text, ""
-    return "", (
-        "I could not copy any page text. The page may still be loading, or the "
-        "focused spot was inside the address bar or a text box."
-    )
 
 
-def _os_copy(explicit: str = "") -> str:
-    if explicit:
-        err = _set_clipboard(explicit)
-        if err:
-            return f"I could not copy the text to the clipboard: {err}"
-        return f"Copied {len(explicit)} characters to the clipboard."
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    copied, err = _os_page_clipboard(gui)
-    if err:
-        return err
-    return (
-        f"Copied {len(copied)} characters of page text to the clipboard "
-        "(focused the page, then Ctrl+A and Ctrl+C). "
-        "To paste into Notepad: focus Notepad, then Ctrl+V."
-    )
+def navigate(url, already_focused=False, allow_new_tab=True):
+    """Load `url` — reuses the current tab only when it is empty.
 
-
-def _os_page_text() -> str:
-    if not _focus_browser():
-        return "No browser window is open."
-    gui = _gui()
-    copied, err = _os_page_clipboard(gui)
-    if err:
-        return err
-    limit = 8_000
-    if len(copied) > limit:
-        copied = copied[:limit] + "\n…(page text truncated)"
-    return "Page text:\n" + copied
-
-
-def browser_control(parameters: dict, player=None, session_memory=None) -> str:
-    action = str(parameters.get("action") or "").strip().lower().replace(" ", "_")
-    if not action:
-        return "Which browser action should I perform?"
-
-    url = str(parameters.get("url") or "").strip()
-    query = str(parameters.get("query") or "").strip()
-    text = str(parameters.get("text") or "").strip()
-    description = str(parameters.get("description") or "").strip()
-    direction = str(parameters.get("direction") or "down").lower()
-
+    If the current tab is already showing a page (YouTube, Facebook, ...),
+    the navigation is handed to a fresh tab instead of overwriting it.
+    `allow_new_tab=False` keeps the old overwrite semantics (used when the
+    user is browsing a result list and we want the page in that same tab).
+    """
+    _minimize_assistant()
+    pa, _ = _import_automation()
+    if pa is None:
+        return "pyautogui unavailable."
+    url = _normalise_url(url)
+    if not url:
+        return "URL khali hai — kya kholna hai?"
+    if not already_focused:
+        win = _find_browser_window()
+        if win is None:
+            return launch_chrome(url)
+        if not _focus_window(win):
+            return "Could not focus Chrome."
+    if allow_new_tab and not _current_tab_free():
+        opened = new_tab(url)
+        return f"Current tab is busy — opened in a new tab.\n{opened}"
     try:
-        manager = _playwright_manager()
-        if manager is not None:
-            handled = _browser_control_playwright(action, parameters, manager)
-            if handled is not None:
-                return handled
-
-        if action in ("navigate", "go", "open"):
-            target = _url(url or query)
-            if _already_opened(target):
-                return f"{target} was already opened a moment ago."
-            result, ok = _playwright_open(target)
-            if result:
-                if ok:
-                    _remember_opened(target)
-                return result
-            out = _os_navigate(target)
-            if not out.startswith(("No browser", "I could not")):
-                _remember_opened(target)
-            return out
-
-        if action in ("new_tab", "tab"):
-            target = _url(url or query) if (url or query) else ""
-            if target and _already_opened(target):
-                return f"{target} was already opened a moment ago."
-            result, ok = _playwright_open(target or "https://www.google.com", new_tab=True)
-            if result:
-                if ok:
-                    _remember_opened(target or "https://www.google.com")
-                return result
-            if not _focus_browser():
-                return "No browser window is open."
-            _open_new_os_tab(_gui(), target)
-            if target:
-                _remember_opened(target)
-                return f"Opened a new tab at {target}."
-            return "Opened a new tab."
-
-        if action == "search":
-            term = query or url or text
-            if not term:
-                return "What should I search for?"
-            target = "https://www.google.com/search?q=" + quote_plus(term)
-            if _already_opened(target):
-                return "That search was already opened a moment ago."
-            result, ok = _playwright_open(target)
-            if result:
-                if ok:
-                    _remember_opened(target)
-                return f"Searched Google for '{term}'.\n{result}"
-            out = _os_search(term)
-            if not out.startswith(("No browser", "I could not")):
-                _remember_opened(target)
-            return out
-
-        if action == "youtube":
-            term = query or url or text
-            if not term:
-                return "What should I play on YouTube?"
-            target = "https://www.youtube.com/results?search_query=" + quote_plus(term)
-            if _already_opened(target):
-                return "That YouTube search was already opened a moment ago."
-            result, ok = _playwright_open(target)
-            if result:
-                if ok:
-                    _remember_opened(target)
-                return f"Searching YouTube for '{term}'.\n{result}"
-            out = _os_youtube(term)
-            if not out.startswith(("No browser", "I could not")):
-                _remember_opened(target)
-            return out
-
-        if action in ("list_tabs", "tabs"):
-            if manager is not None:
-                raw = _pw_tabs(manager, "list")
-                if _is_tool_error(raw):
-                    return raw
-                rows = _parse_tabs(raw)
-                if not rows:
-                    return (
-                        "No Playwright tabs are open right now. "
-                        "Use browser_control(action=navigate, url=<site>) to open one."
-                    )
-                return _tab_list_text(rows)
-            return _os_list_tabs()
-
-        if action in ("switch_tab", "close_tab"):
-            tab = str(parameters.get("tab") or "").strip()
-            if manager is not None:
-                raw = _pw_tabs(manager, "list")
-                if _is_tool_error(raw):
-                    return raw
-                rows = _parse_tabs(raw)
-                if action == "switch_tab":
-                    if not tab:
-                        return "Which tab should I switch to?"
-                    match = _tab_match(rows, tab)
-                    if match is None:
-                        available = (
-                            ", ".join(f"{r['index']}: {r['title']}" for r in rows)
-                            or "none"
-                        )
-                        return (
-                            f"No Playwright-controlled tab matches '{tab}' (tabs in my session: {available}). "
-                            "Use browser_control(action=navigate, url=<site>) to open that site in the "
-                            "Playwright tab; it uses the same Chrome profile and logins as your other tabs."
-                        )
-                    out = _pw_tabs(manager, "select", index=match["index"])
-                    if _is_tool_error(out):
-                        return out
-                    fresh = _pw_tabs(manager, "list")
-                    note = (
-                        "\n" + _tab_list_text(_parse_tabs(fresh))
-                        if not _is_tool_error(fresh) and fresh
-                        else ""
-                    )
-                    return f"Switched to tab {match['index']}: {match['title']}.{note}"
-                if not rows:
-                    return "No Playwright tabs are open. Nothing was closed."
-                if tab:
-                    match = _tab_match(rows, tab)
-                    if match is None:
-                        return (
-                            f"No Playwright tab matches '{tab}' in the current list. "
-                            "Nothing was closed.\n" + _tab_list_text(rows)
-                        )
-                else:
-                    match = next((r for r in rows if r["current"]), rows[0])
-                out = _pw_tabs(manager, "close", index=match["index"])
-                if _is_tool_error(out):
-                    return out
-                fresh = _pw_tabs(manager, "list")
-                remaining = _parse_tabs(fresh) if not _is_tool_error(fresh) else []
-                return (
-                    f"Closed tab {match['index']}: {match['title']}.\n"
-                    "Tab numbers changed after closing - use this fresh list:\n"
-                    + _tab_list_text(remaining)
-                )
-            if action == "switch_tab":
-                return _os_switch_tab(tab)
-            return _os_close_tab(tab)
-
-        if action == "scroll":
-            return _os_scroll(direction)
-
-        if action in ("back", "forward", "refresh", "reload"):
-            if not _focus_browser():
-                return "No browser window is open."
-            gui = _gui()
-            key = {"back": ("alt", "left"), "forward": ("alt", "right")}.get(action)
-            if key:
-                gui.hotkey(*key)
-            else:
-                gui.press("f5")
-            return f"{action.title()}."
-
-        if action in ("open_link", "click"):
-            needle = text or description or query
-            if not needle:
-                return "Which link should I open?"
-            return _os_click_text(needle)
-
-        if action in ("type", "fill"):
-            return _os_type(text or query, bool(parameters.get("submit")))
-
-        if action in ("submit", "enter", "press_enter"):
-            return _os_submit()
-
-        if action == "copy":
-            return _os_copy(text or description)
-
-        if action in ("page_text", "read_page"):
-            return _os_page_text()
-
-        if action == "screenshot":
-            if not _focus_browser():
-                return "No browser window is open."
-            path = str(parameters.get("path") or "").strip()
-            if not path:
-                from pathlib import Path
-
-                path = str(Path.home() / "Desktop" / time.strftime("Browser_%Y%m%d_%H%M%S.png"))
-            _gui().screenshot().save(path)
-            return f"Saved a browser screenshot to {path}."
-
-        if action in ("close", "quit"):
-            if not _focus_browser():
-                return "No browser window is open."
-            _gui().hotkey("alt", "f4")
-            return "Closed the browser window."
-
-        if action == "maximize":
-            if not _focus_browser():
-                return "No browser window is open."
-            if _SYSTEM == "Windows":
-                _gui().hotkey("win", "up")
-            else:
-                _gui().hotkey("ctrl", "cmd", "f")
-            return "Maximised the browser."
-
-        return f"Unknown browser action '{action}'."
+        opened = _open_url_in_tab(url)
     except Exception as exc:
-        return f"Browser control failed: {exc}"
+        return f"Navigation failed: {exc}"
+    # Honest reporting: when the address bar is readable, the answer comes from
+    # it. A silent redirect or a blocked page must never be called success.
+    actual = _wait_for_url(url)
+    if not actual or _url_matches(url, actual):
+        return opened
+    return f"Navigation did not land on {url} — address bar shows {actual}"
 
 
-def _find_text(needle: str):
-    """Locate visible text on screen, tolerating wrapped/misspelled titles."""
-    from core import ocr
-
-    gui = _gui()
-    image = gui.screenshot()
-    hit = ocr.find(image, needle)
-    if hit:
-        return (int(hit["x"]), int(hit["y"]))
+def _click_screen(x=None, y=None, clicks=1):
+    """Raw click — absolute screen coordinates, or wherever the mouse is."""
+    pa, _ = _import_automation()
+    if pa is None:
+        return "pyautogui unavailable."
+    n = max(1, min(int(clicks or 1), 3))
     try:
-        stop = {"the", "and", "for", "with", "from", "this", "that", "video"}
-        tokens = [
-            token
-            for token in ocr.normalise(needle).split()
-            if len(token) >= 3 and token not in stop
-        ]
-        if not tokens:
-            return None
-        words = ocr.words(image)
-        if not words:
-            return None
-        lines: list[dict] = []
-        for word in sorted(words, key=lambda w: (w["top"], w["left"])):
-            centre = word["top"] + word["height"] / 2
-            for line in lines:
-                tolerance = max(word["height"], line["height"], 12) * 0.7
-                if abs(centre - line["cy"]) <= tolerance:
-                    line["words"].append(word)
-                    line["cy"] = sum(
-                        w["top"] + w["height"] / 2 for w in line["words"]
-                    ) / len(line["words"])
-                    line["height"] = max(line["height"], word["height"])
-                    break
-            else:
-                lines.append(
-                    {"cy": centre, "height": word["height"], "words": [word]}
-                )
-        best = None
-        for line in lines:
-            recognised = [ocr.normalise(w["text"]) for w in line["words"]]
-            recognised = [text for text in recognised if text]
-            if not recognised:
-                continue
-            score = 0
-            for token in tokens:
-                if any(token in text for text in recognised):
-                    score += 1
-            if score and (best is None or score > best[0]):
-                best = (score, line)
-        if best is None or best[0] < min(2, len(tokens)):
-            return None
-        ws = best[1]["words"]
-        left = min(w["left"] for w in ws)
-        right = max(w["left"] + w["width"] for w in ws)
-        y = sum(w["top"] + w["height"] / 2 for w in ws) / len(ws)
-        return (int((left + right) / 2), int(y))
+        if x is not None and y is not None:
+            pa.click(int(x), int(y), clicks=n)
+            return f"Clicked ({int(x)}, {int(y)})"
+        pa.click(clicks=n)
+        return "Clicked at the current mouse position."
+    except Exception as exc:
+        return f"Click failed: {exc}"
+
+
+def _video_href(node) -> str:
+    """URL behind a Hyperlink control (Chrome exposes it via the Value pattern)."""
+    try:
+        return (node.get_value() or "").strip()
+    except Exception:
+        return ""
+
+
+def _is_video_href(href: str) -> bool:
+    h = (href or "").lower()
+    return (
+        "watch?v=" in h
+        or "/shorts/" in h
+        or "/live/" in h
+        or "/embed/" in h
+    )
+
+
+def _click_visible_text(text, clicks=1):
+    """Click a browser element by its visible text, through UI Automation.
+
+    The accessibility tree already knows every link in the page and where it
+    is drawn, so "click that video" does not need a screenshot round-trip:
+    match the title, click its centre. Returns the matched name, or None when
+    the window/element cannot be found (caller falls back to vision).
+    """
+    needle = (text or "").strip().lower()
+    if not needle:
+        return None
+    w = _uia_window()
+    if w is None:
+        return None
+
+    nodes = []
+    for control_type in ("Hyperlink", "ListItem", "Text", "Button"):
+        try:
+            nodes = w.descendants(control_type=control_type)
+        except Exception:
+            nodes = []
+        if nodes:
+            break
+
+    try:
+        sw, sh = _import_automation()[0].size()
+    except Exception:
+        sw, sh = 1920, 1080
+
+    best, best_score = None, None
+    youtube_mode = _is_on_youtube()
+    matches = []
+    for n in nodes:
+        try:
+            name = (n.window_text() or "").strip()
+        except Exception:
+            continue
+        if not name or needle not in name.lower():
+            continue
+        try:
+            rect = n.rectangle()
+        except Exception:
+            continue
+        # Off-screen means "below the fold" — clicking it would land elsewhere.
+        if rect.width() < 5 or rect.height() < 5:
+            continue
+        if rect.bottom <= 0 or rect.top >= sh or rect.right <= 0 or rect.left >= sw:
+            continue
+        href = _video_href(n) if youtube_mode else ""
+        matches.append((n, name, rect, href))
+
+    # On YouTube, a video link beats a channel/about link even at a looser match.
+    if youtube_mode:
+        video_matches = [m for m in matches if _is_video_href(m[3])]
+        if video_matches:
+            matches = video_matches
+
+    for n, name, rect, _href in matches:
+        # Prefer the tightest match: a title card, not the whole page column.
+        score = (len(name) - len(needle), rect.width() * rect.height())
+        if best is None or score < best_score:
+            best, best_score = n, score
+
+    if best is None:
+        return None
+    try:
+        n = max(1, min(int(clicks or 1), 3))
+        if n == 1:
+            best.click_input()
+        else:
+            best.double_click_input() if n >= 2 else best.click_input()
+        return (best.window_text() or "").strip() or needle
     except Exception:
         return None
+
+
+def _click_visible_index(index, clicks=1):
+    """Click the Nth video-like link that is currently visible on screen.
+
+    Scrolling changes which results are on screen but not the ranked list, so
+    "ye wali" / "doosri" after a scroll must be resolved against what is
+    painted, not against result number N of the search. Order is top-to-bottom.
+    """
+    w = _uia_window()
+    if w is None:
+        return None
+    try:
+        nodes = w.descendants(control_type="Hyperlink")
+    except Exception:
+        return None
+    try:
+        sw, sh = _import_automation()[0].size()
+    except Exception:
+        sw, sh = 1920, 1080
+
+    youtube_mode = _is_on_youtube()
+    visible = []
+    for n in nodes:
+        try:
+            name = (n.window_text() or "").strip()
+            rect = n.rectangle()
+        except Exception:
+            continue
+        if len(name) < 8:  # nav/menu links, not video cards
+            continue
+        if rect.width() < 80 or rect.height() < 10:
+            continue
+        if rect.top < 0 or rect.bottom > sh or rect.left < 0 or rect.right > sw:
+            continue
+        href = _video_href(n) if youtube_mode else ""
+        visible.append((rect.top, rect.left, n, name, _is_video_href(href)))
+
+    # On YouTube only click actual video links; channel/section links don't count
+    # towards "2nd video", even when they're visible.
+    if youtube_mode and any(item[4] for item in visible):
+        visible = [item for item in visible if item[4]]
+    visible.sort(key=lambda item: (item[0], item[1]))
+    if not (0 <= index - 1 < len(visible)):
+        return None
+    node, name = visible[index - 1][2], visible[index - 1][3]
+    try:
+        node.click_input()
+        return name
+    except Exception:
+        return None
+
+
+def click_on_page(params):
+    """Click something visible in the browser.
+
+    Order matters: an explicit point wins, then the accessibility tree (fast,
+    exact, works after scrolling), then the vision finder, then the mouse
+    pointer. The old link-opening behaviour stays on `open_link`; this is for
+    "ye wali video chalao" after a scroll, not for picking search results.
+    """
+    params = params or {}
+    x, y = params.get("x"), params.get("y")
+    text = params.get("text") or params.get("title") or ""
+    desc = params.get("description") or ""
+    clicks = params.get("clicks", 1)
+
+    win = _find_browser_window()
+    if win is not None:
+        _focus_window(win)
+
+    if x is not None and y is not None:
+        return _click_screen(x, y, clicks)
+
+    if text:
+        if str(text).strip().isdigit():
+            hit = _click_visible_index(int(str(text).strip()), clicks)
+            if hit:
+                return f"Clicked (visible #{text}): {hit}"
+        hit = _click_visible_text(text, clicks)
+        if hit:
+            return f"Clicked: {hit}"
+        # Fall through to vision with the same words.
+        desc = desc or text
+
+    if desc:
+        try:
+            from actions.computer_control import _find_text
+
+            coords = _find_text(desc)
+        except Exception as exc:
+            print(f"[Browser] Vision click unavailable: {exc}")
+            coords = None
+        if coords:
+            time.sleep(0.2)
+            return _click_screen(coords[0], coords[1], clicks)
+        return f"Screen par nahi mila: '{desc}'"
+
+    return _click_screen(None, None, clicks)
+
+
+def scroll(direction="down", amount=1):
+    pa, _ = _import_automation()
+    if pa is None:
+        return "pyautogui unavailable."
+    win = _find_browser_window()
+    if win is None or not _focus_window(win):
+        return "Chrome not open."
+    direction_key = (direction or "down").lower()
+    try:
+        n = int(float(amount or 1))
+    except (TypeError, ValueError):
+        n = 1
+    n = max(1, min(n, 20))
+    try:
+        if direction_key in ("top", "home"):
+            pa.press("home")
+        elif direction_key in ("bottom", "end"):
+            pa.press("end")
+        elif direction_key in ("up", "pageup"):
+            for _ in range(n):
+                pa.press("pageup")
+                time.sleep(0.1)
+        else:
+            for _ in range(n):
+                pa.press("pagedown")
+                time.sleep(0.1)
+        return f"Scrolled {direction}."
+    except Exception as exc:
+        return f"Scroll failed: {exc}"
+
+
+def close_tab(tab=None):
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if win is None or not _focus_window(win):
+        return "Chrome open nahi hai."
+    if tab not in (None, ""):
+        out = switch_tab(tab)
+        if "nahi mili" in out or "fail" in out or "nahi hai" in out:
+            return out
+    try:
+        pa.hotkey("ctrl", "w")
+        time.sleep(0.35)
+        return "Tab band kar di."
+    except Exception as exc:
+        return f"Close failed: {exc}"
+
+
+def reopen_tab():
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if win is None or not _focus_window(win):
+        return "Chrome open nahi hai."
+    try:
+        pa.hotkey("ctrl", "shift", "t")
+        time.sleep(0.6)
+        return "Band hui tab wapas khol di."
+    except Exception as exc:
+        return f"Reopen failed: {exc}"
+
+
+def new_tab(url=""):
+    """Open a NEW tab; if `url` is given, load it right away."""
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if win is None:
+        return launch_chrome(url)
+    if not _focus_window(win):
+        return "Could not focus Chrome."
+    try:
+        pa.hotkey("ctrl", "t")
+        time.sleep(0.45)
+        if (url or "").strip().lower() in _TAB_WORDS:
+            url = ""
+        target = _normalise_url(url) if url else ""
+        if target:
+            _open_url_in_tab(target)
+            return f"Nayi tab khol di: {target}"
+        return "Nayi tab khol di."
+    except Exception as exc:
+        return f"New tab failed: {exc}"
+
+
+def go_back():
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if win is None or not _focus_window(win):
+        return "Chrome not open."
+    try:
+        pa.hotkey("alt", "left")
+        time.sleep(0.3)
+        return "Went back."
+    except Exception as exc:
+        return f"Back failed: {exc}"
+
+
+# ── Opening a result / link by its visible text ─────────────────────────────
+# Chrome does not expose page hyperlinks through UI Automation, so clicking a
+# result by coordinates/name is unreliable.  Instead we read the current
+# search query (address bar is readable), look the same query up, and open the
+# result whose title matches what the user asked for.
+
+
+def _current_url():
+    w = _uia_window()
+    if w is not None:
+        try:
+            for edit_control in w.descendants(control_type="Edit"):
+                try:
+                    v = (edit_control.get_value() or "").strip()
+                except Exception:
+                    v = (edit_control.window_text() or "").strip()
+                if v and ("." in v or v.startswith("http")):
+                    return v if "://" in v else "https://" + v
+        except Exception:
+            pass
+    return ""
+
+
+def _query_from_url(url):
+    try:
+        qs = parse_qs(urlparse(url).query)
+    except Exception:
+        return ""
+    for key in ("q", "query", "search_query", "p", "text"):
+        value = (qs.get(key) or [""])[0]
+        if value:
+            return value
+    return ""
+
+
+def _ddg_lookup(query, limit=10):
+    try:
+        try:
+            from ddgs import DDGS
+        except ImportError:
+            from duckduckgo_search import DDGS
+        out = []
+        with DDGS() as ddgs:
+            for r in ddgs.text(query, max_results=limit):
+                out.append(
+                    {
+                        "title": r.get("title", ""),
+                        "url": r.get("href", ""),
+                        "snippet": r.get("body", ""),
+                    }
+                )
+        return out
+    except Exception as exc:
+        print(f"[Browser] Link lookup failed: {exc}")
+        return []
+
+
+def _score_link(text, item):
+    q = (text or "").lower().strip()
+    if not q:
+        return 0
+    hay = ((item.get("title") or "") + " " + (item.get("snippet") or "")).lower()
+    # A bare number like "1" used to match every result containing the digit
+    # somewhere, and open an unrelated page. Numbers are indexes, never text.
+    if q.isdigit():
+        return 0
+    if len(q) >= 3 and q in hay:
+        return 100
+    tokens = [t for t in re.split(r"\W+", q) if len(t) > 2]
+    if not tokens:
+        return 0
+    return int(60 * sum(1 for t in tokens if t in hay) / len(tokens))
+
+
+# ── YouTube result resolution ────────────────────────────────────────────────
+# Search ranking is read from YouTube's own results page so "pehla result"
+# means exactly what the user sees in the browser. YouTube lives entirely in
+# this module now — there is no separate YouTube helper file.
+_YT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_YT_VIDEO_FILTER = "EgIQAQ%3D%3D"
+
+
+def _yt_scrape_results(query, limit=10):
+    """Up to `limit` YouTube results for `query`, in YouTube's ranked order.
+
+    Each item is {"title": ..., "url": "https://www.youtube.com/watch?v=ID"}.
+    Shorts are skipped — they take over the player and are almost never what
+    "play X" means. Any failure returns an empty list so the caller can fall
+    back to driving the search page in the browser.
+    """
+    try:
+        import requests
+    except ImportError:
+        print("[Browser] requests missing — YouTube fast path disabled.")
+        return []
+
+    search_url = (
+        "https://www.youtube.com/results"
+        f"?search_query={quote_plus(query)}"
+        f"&sp={_YT_VIDEO_FILTER}"
+    )
+    # YouTube occasionally serves a shell page with no results ("videoRenderer"
+    # missing) — a single retry turns that into a normal result almost always.
+    for attempt in range(2):
+        try:
+            response = requests.get(search_url, headers=_YT_HEADERS, timeout=10)
+            if response.status_code != 200:
+                if attempt == 0:
+                    time.sleep(0.6)
+                    continue
+                return []
+            html = response.text
+
+            out, seen = [], set()
+            # Split on the renderer so each videoId stays paired with its title.
+            for block in re.split(r'"videoRenderer":\{', html)[1:]:
+                video_match = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', block)
+                if not video_match:
+                    continue
+                video_id = video_match.group(1)
+                if video_id in seen or f"/shorts/{video_id}" in html:
+                    continue
+                title_match = re.search(
+                    r'"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"', block
+                ) or re.search(r'"title":\{"simpleText":"((?:[^"\\]|\\.)*)"', block)
+                title = ""
+                if title_match:
+                    try:
+                        title = json.loads('"' + title_match.group(1) + '"')
+                    except Exception:
+                        title = title_match.group(1)
+                seen.add(video_id)
+                out.append(
+                    {"title": title, "url": f"https://www.youtube.com/watch?v={video_id}"}
+                )
+                if len(out) >= limit:
+                    break
+            if out:
+                return out
+            if attempt == 0:
+                time.sleep(0.6)
+        except Exception as exc:
+            print(f"[Browser] YouTube scrape failed: {exc}")
+            if attempt == 0:
+                time.sleep(0.6)
+    return []
+
+
+def _youtube_results(query, limit=10):
+    """Ranked YouTube results for `query`, resolved server-side.
+
+    A dead network or a changed page can only ever cost us the fast path —
+    the caller still has the search-page fallback.
+    """
+    try:
+        return _yt_scrape_results(query, limit=limit) or []
+    except Exception as exc:
+        print(f"[Browser] YouTube results failed: {exc}")
+        return []
+
+
+def open_link(text, query=""):
+    """Open the search result matching `text` (e.g. 'wikipedia').
+
+    On a YouTube results page a number is a result index and a title is matched
+    against the videos on that page — never against the wider web. That was the
+    bug behind "play this bayan" opening an unrelated video: the model asked for
+    result 1, the digit scored 100 against any snippet containing '1', and a
+    random link was navigated to.
+    """
+    text = str(text or "").strip()
+    query = str(query or "").strip()
+    if not text and not query:
+        return "Kaunsa link kholna hai?"
+
+    on_yt = _is_on_youtube()
+    page_query = (query or _query_from_url(_current_url()) or "").strip()
+
+    # 1) On YouTube the page's own ranked list is the truth.
+    if on_yt and (page_query or text):
+        vids = _youtube_results(page_query or text, limit=10)
+        if vids:
+            if text.isdigit():
+                idx = int(text) - 1
+                if 0 <= idx < len(vids):
+                    return f"Khol diya (result {text}): {navigate(vids[idx]['url'], allow_new_tab=False)}"
+                return (
+                    f"Result number {text} maujood nahi — sirf "
+                    f"{len(vids)} results mile."
+                )
+            best, best_score = None, 0
+            for r in vids:
+                s = _score_link(text, {"title": r.get("title", ""), "snippet": ""})
+                if s > best_score:
+                    best, best_score = r, s
+            if best is not None and best_score >= 30:
+                return f"Khol diya: {navigate(best['url'], allow_new_tab=False)}"
+            titles = "; ".join(r["title"][:60] for r in vids[:5] if r.get("title"))
+            return f"'{text}' jaisa video result nahi mila. Results: {titles}"
+
+    if not query:
+        query = _query_from_url(_current_url()) or text
+    lookup = f"{query} site:youtube.com" if on_yt else query
+    results = [r for r in _ddg_lookup(lookup) if r.get("url")]
+    if on_yt:
+        results = [r for r in results if "youtube.com/watch" in r["url"]]
+    if not results:
+        return f"'{query}' ke results nahi mil sake — link nahi khol saka."
+
+    if text.isdigit():
+        idx = int(text) - 1
+        if 0 <= idx < len(results):
+            best = results[idx]
+            return f"Khol diya (result {text}): {navigate(best['url'], allow_new_tab=False)}"
+        return f"Result number {text} maujood nahi — sirf {len(results)} links mile."
+
+    best, best_score = None, 0
+    for r in results:
+        s = _score_link(text, r)
+        if s > best_score:
+            best, best_score = r, s
+    if best is None or best_score < 30:
+        wants_first = (not text) or any(
+            w in text.lower() for w in ("pehla", "pehli", "first", "top", "result")
+        )
+        if wants_first:
+            best = results[0]
+        else:
+            titles = "; ".join(r["title"][:70] for r in results[:5] if r.get("title"))
+            return f"'{text}' jaisa link nahi mila. Results: {titles}"
+
+    out = navigate(best["url"], allow_new_tab=False)
+    return f"Khol diya: {best.get('title') or best['url']} — {out}"
+
+
+def page_text(max_chars=4000):
+    """Copy the page's visible text via Ctrl+A / Ctrl+C (used by flight_finder)."""
+    pa, _ = _import_automation()
+    win = _find_browser_window()
+    if win is None or not _focus_window(win):
+        return "Chrome open nahi hai."
+    try:
+        pa.press("esc")
+        time.sleep(0.15)
+        pa.hotkey("ctrl", "a")
+        time.sleep(0.25)
+        pa.hotkey("ctrl", "c")
+        time.sleep(0.35)
+        import pyperclip
+
+        text = (pyperclip.paste() or "").strip()
+        return text[:max_chars] if text else "Page text nahi mila."
+    except Exception as exc:
+        return f"Page text read failed: {exc}"
+
+
+def _is_on_youtube():
+    win = _find_browser_window()
+    if win is None:
+        return False
+    return "youtube" in (win.title or "").lower()
+
+
+def _youtube(query: str, play: bool = True) -> str:
+    """YouTube — search, and by default play the top result immediately.
+
+    Searching alone was the bug: the model searched, then tried to "click
+    result 1" through the web-search helper, which opened an unrelated page.
+    Here the top ranked non-Shorts result is resolved from YouTube's own
+    results page and its watch URL is loaded directly, so "X chalao" plays X.
+    """
+    query = (query or "").strip()
+    if not query:
+        return "YouTube pe kya search karna hai — query batao."
+    if "youtube.com/watch" in query or "youtu.be/" in query:
+        return navigate(query)
+
+    # 1) Fast path: resolve the ranked result and open the watch page.
+    if play:
+        results = _youtube_results(query, limit=1)
+        if results:
+            out = navigate(results[0]["url"])
+            if "did not land" in out.lower():
+                return f"YouTube video khul nahi paya — {out}"
+            return f"YouTube pe '{query}' chala diya (pehla result) — {out}"
+
+    pa, _ = _import_automation()
+    if pa is None:
+        return "pyautogui unavailable."
+
+    # 1) Browser window focus karo (ho to wohi, warna naya Chrome)
+    win = _find_browser_window()
+    if win is None:
+        out = launch_chrome()
+        if "could not" in out.lower():
+            return out
+        win = _find_browser_window()
+    if win is None:
+        return "Chrome open nahi ho paaya."
+    _minimize_assistant()
+    if not _focus_window(win):
+        return "Could not focus Chrome."
+    time.sleep(0.4)
+
+    # 2) '/' shortcut sirf YouTube page pe kaam karta hai
+    if not _is_on_youtube():
+        out = navigate("https://www.youtube.com")   # occupied tab -> new tab
+        if "failed" in out.lower() or "unavailable" in out.lower():
+            return out
+        time.sleep(2.0)
+        # Chrome kabhi omnibox ko focused rakhta hai — Esc page pe focus wapas laata hai
+        with contextlib.suppress(Exception):
+            pa.press("esc")
+            time.sleep(0.2)
+
+    # 3) Search: '/' se search box focus, phir query + Enter
+    try:
+        pa.press("/")
+        time.sleep(0.6)
+        pa.hotkey("ctrl", "a")
+        time.sleep(0.15)
+        pa.press("backspace")
+        time.sleep(0.15)
+        if not _paste_text(query):
+            pa.typewrite(query, interval=0.03)
+            time.sleep(0.3)
+        pa.press("enter")
+        time.sleep(3.0)
+        # Claim success only when the address bar agrees the search ran.
+        landed = _current_url()
+        if landed and "search_query=" not in landed and "/results" not in landed:
+            target = "https://www.youtube.com/results?search_query=" + quote_plus(query)
+            _open_url_in_tab(target)
+            time.sleep(0.6)
+            return (
+                f"YouTube pe '{query}' search page khol diya "
+                "(search box focus nahi hua tha, URL se khola)."
+            )
+        return f"YouTube pe '{query}' search kar diya."
+    except Exception as exc:
+        # Purana fallback: screen ke 40%/15% pe click (search box) phir type
+        try:
+            sw, sh = pa.size()
+            pa.click(int(sw * 0.4), int(sh * 0.15))
+            time.sleep(0.5)
+            pa.hotkey("ctrl", "a")
+            time.sleep(0.1)
+            _paste_text(query)
+            pa.press("enter")
+            time.sleep(3.0)
+            return f"YouTube pe '{query}' search kar diya (fallback)."
+        except Exception as exc2:
+            return f"YouTube error: {exc}/{exc2}"
+
+
+def browser_control(parameters: dict, player=None, response=None, session_memory=None):
+    params = parameters or {}
+    action = (params.get("action") or "").lower().strip()
+    if player:
+        try:
+            detail = (
+                params.get("url")
+                or params.get("query")
+                or params.get("tab")
+                or params.get("text")
+                or ""
+            )
+            player.write_log(f"[Browser] {action}" + (f": {detail}" if detail else ""))
+        except Exception:
+            pass
+    try:
+        url = params.get("url") or params.get("query") or ""
+        query = params.get("query") or params.get("text") or params.get("url") or ""
+        tab = params.get("tab") or params.get("query") or params.get("url") or ""
+
+        if action == "open":
+            return launch_chrome()
+        if action in ("navigate", "goto", "go_to", "go"):
+            # Safety net: "nayi tab kholo" misrouted as navigate with no/blank URL
+            if (url or "").strip().lower() in _TAB_WORDS or not (url or "").strip():
+                return new_tab()
+            return navigate(url)
+        if action == "new_tab":
+            return new_tab(url)
+        if action == "search":
+            return navigate("https://www.google.com/search?q=" + quote_plus(query))
+        if action in ("youtube", "yt", "play_youtube", "youtube_play"):
+            return _youtube(query)
+        if action in ("youtube_search", "yt_search"):
+            return _youtube(query, play=False)
+        if action in ("open_link", "click_link", "open_result", "open_website_link"):
+            link_text = params.get("text") or ""
+            link_query = params.get("query") or ""
+            if not link_text and link_query:
+                # model sent only `query` — treat it as the link text
+                link_text, link_query = link_query, ""
+            return open_link(link_text, link_query)
+        if action in ("click", "click_on_screen", "screen_click", "tap"):
+            return click_on_page(params)
+        if action in ("switch_tab", "goto_tab", "go_to_tab"):
+            return switch_tab(tab)
+        if action in ("list_tabs", "tabs"):
+            return list_tabs()
+        if action == "next_tab":
+            return next_tab()
+        if action == "prev_tab":
+            return prev_tab()
+        if action == "close_tab":
+            return close_tab(params.get("tab"))
+        if action == "reopen_tab":
+            return reopen_tab()
+        if action == "scroll":
+            return scroll(params.get("direction", "down"), params.get("amount", 1))
+        if action in ("back", "go_back"):
+            return go_back()
+        if action in ("get_text", "page_text"):
+            return page_text()
+        return f"Unknown action: {action}"
+    except Exception as exc:
+        return f"Error: {exc}"
 
 
 TOOL = {
     "name": "browser_control",
     "description": (
-        "Controls the web browser: navigate, new_tab, search, youtube, "
-        "list_tabs, switch_tab, close_tab, scroll, type (pass submit=true to "
-        "press Enter), submit, click/open_link, screenshot, page_text, copy, "
-        "back, forward, refresh, close, maximize. "
-        "It works in two modes. Normal mode (no mcp__playwright__browser_* "
-        "tools in your tool list) drives the visible Chrome window directly: "
-        "navigate/youtube reuse an already-open tab for that site instead of "
-        "opening duplicates, type/scroll act on the current page, click finds "
-        "the link/video title and opens it, page_text and copy focus the page "
-        "body then select all + Ctrl+C (copy leaves the text on the clipboard "
-        "to paste into Notepad with Ctrl+V). In Playwright mode "
-        "(mcp__playwright__browser_* tools are available) every action is "
-        "Playwright-backed on the same tab those tools control: "
-        "navigate/new_tab/search/youtube/list_tabs/switch_tab/close_tab, scroll, "
-        "type (finds the editable input itself; pass submit=true to press "
-        "Enter), click by visible text, screenshot, back, forward, refresh, "
-        "page_text (read the visible page text), and copy (copies the page text "
-        "to the clipboard - use this to copy a chat answer/script for Notepad, "
-        "then paste; do not copy via keyboard across windows). An already-open "
-        "site in a Playwright tab is reused (switched to) instead of opened "
-        "again, including aliases like chat.openai.com/chatgpt.com. A blank or "
-        "about:blank snapshot means no page is open: call "
-        "browser_control(action=navigate, url=...) instead of switch_tab. One "
-        "request needs only one navigate call; use new_tab only when the user "
-        "explicitly asks for a new tab; never open sites the user did not ask "
-        "for. For exact DOM work in Playwright mode (chat input ref, specific "
-        "buttons/links, forms) use mcp__playwright__browser_snapshot first; if "
-        "the snapshot is truncated or the input is not visible, call "
-        "mcp__playwright__browser_find (text or regex) and pass the ref it "
-        "returns to browser_type or browser_click."
+        "Control the web browser (Chrome/Edge). ALWAYS use this for browser requests.\n"
+        "Pick the action that matches the user's words:\n"
+        "- open: bring the open browser to the front (no navigation).\n"
+        "- new_tab: open a NEW tab ('nayi tab kholo', 'ek aur tab'). "
+        "Pass url to load it too.\n"
+        "- navigate: open a URL so that the CURRENT page is never overwritten - "
+        "an occupied tab is handed to a fresh one. "
+        "Use for 'is tab me TikTok kholo' / 'TikTok kholo' when the tab is empty; "
+        "otherwise it opens a new tab. "
+        "- search: Google search; occupied tab is handed to a fresh one (query=...).\n"
+        "- youtube: PLAY the top result for query ('YouTube pe X chalao'). "
+        "Opens the video page directly — no result clicking needed.\n"
+        "- youtube_search: only show YouTube results ('YouTube pe X search karo').\n"
+        "- open_link: open a search result by its visible text; "
+        "'wikipedia wala link kholo' → "
+        "text='wikipedia'. On a YouTube page, text='2' opens the 2nd video in the list "
+        "and a title opens that video. The current search query is "
+        "read automatically.\n"
+        "- click: click something VISIBLE in the browser — use after scrolling for "
+        "'ye wali video chalao' / 'is par click karo'. Pass "
+        "text=<visible title or label> "
+        "(matched in the accessibility tree), text='2' for the 2nd video "
+        "currently visible "
+        "on screen, description=<what it looks like> for a vision click, "
+        "x/y for an exact "
+        "screen point, or nothing to click where the mouse is. This clicks what is on "
+        "screen; it does not search.\n"
+        "- list_tabs: list every open tab. Use whenever the user asks which "
+        "tabs are open.\n"
+        "- switch_tab: jump to an already-open tab by number or title text; "
+        "tab='2' or tab='masjid'. NEVER re-search when the tab already exists.\n"
+        "- next_tab / prev_tab: move one tab right/left.\n"
+        "- close_tab: close the current tab, or tab='3' to close that one.\n"
+        "- reopen_tab: reopen the last closed tab.\n"
+        "- scroll (direction up/down/top/bottom), back (browser back), "
+        "get_text (read page text).\n"
+        "Reuses the existing browser window."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
-            "action": {"type": "STRING", "description": "The browser action."},
-            "url": {"type": "STRING", "description": "URL or site name."},
-            "query": {"type": "STRING", "description": "Search text."},
-            "text": {"type": "STRING", "description": "Visible link or element text."},
-            "description": {"type": "STRING", "description": "Element to click."},
-            "x": {"type": "INTEGER", "description": "Absolute X."},
-            "y": {"type": "INTEGER", "description": "Absolute Y."},
-            "clicks": {"type": "INTEGER", "description": "1 or 2."},
-            "tab": {"type": "STRING", "description": "Tab number or title fragment."},
-            "direction": {"type": "STRING", "description": "down | up | top | bottom"},
-            "submit": {
-                "type": "BOOLEAN",
-                "description": "For type: press Enter after typing (submit).",
+            "action": {
+                "type": "STRING",
+                "enum": [
+                    "open",
+                    "new_tab",
+                    "navigate",
+                    "search",
+                    "youtube",
+                    "youtube_search",
+                    "open_link",
+                    "click",
+                    "list_tabs",
+                    "switch_tab",
+                    "next_tab",
+                    "prev_tab",
+                    "close_tab",
+                    "reopen_tab",
+                    "scroll",
+                    "back",
+                    "get_text",
+                ],
+                "description": (
+                    "Exactly one action from the enum — matching the user's request."
+                ),
+            },
+            "url": {
+                "type": "STRING",
+                "description": (
+                    "URL or site name for navigate/new_tab. Bare names work: "
+                    "'tiktok', 'google maps', 'wikipedia'."
+                ),
+            },
+            "query": {
+                "type": "STRING",
+                "description": "Search text for search / youtube / open_link.",
+            },
+            "text": {
+                "type": "STRING",
+                "description": (
+                    "Visible link/result/element text — for open_link "
+                    "(e.g. 'wikipedia') or click (e.g. the video title shown "
+                    "on screen)."
+                ),
+            },
+            "description": {
+                "type": "STRING",
+                "description": (
+                    "Natural-language description of the visible element to "
+                    "click (click only, vision fallback)."
+                ),
+            },
+            "x": {
+                "type": "INTEGER",
+                "description": "Absolute screen X for click (optional).",
+            },
+            "y": {
+                "type": "INTEGER",
+                "description": "Absolute screen Y for click (optional).",
+            },
+            "clicks": {
+                "type": "INTEGER",
+                "description": "1 = single click (default), 2 = double click.",
+            },
+            "tab": {
+                "type": "STRING",
+                "description": (
+                    "Tab number (1-based) or part of the tab title, "
+                    "for switch_tab/close_tab."
+                ),
+            },
+            "direction": {
+                "type": "STRING",
+                "description": "down | up | top | bottom (scroll only)",
             },
         },
         "required": ["action"],

@@ -47,10 +47,7 @@ tool explicitly opens.
 **Web & projects**
 - Grounded web search (news, research, price, compare)
 - Browser control drives your visible Chrome window directly: navigate,
-  search, YouTube, tabs, scroll, type, click by visible text, screenshot
-- Optional DOM-level browser automation (Playwright MCP, opt-in) in your own
-  Chrome: snapshot/find, click/fill/select by element ref, forms - with an
-  allowlist; copy page text to the clipboard for Notepad etc.
+  search, YouTube, tabs, scroll, open links and click visible items by text
 - Staged project workflow: `project_plan → project_build → run_tests →
   project_fix → project_verify`
 - Website builder: plans pages, sections, a design system and real copy, then
@@ -224,75 +221,26 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 
 ### Browser automation
 
-`browser_control` is the single entry point for browser work and has two modes.
+`browser_control` is the single entry point for browser work. It drives the
+visible Chrome/Edge window directly (keyboard shortcuts plus UI Automation for
+tab titles and visible elements, with OCR as the fallback for clicking by
+text), so what Stonica does is always what you see on screen.
 
-**Normal mode (default).** `browser_control` drives the visible Chrome/Edge
-window directly: `navigate`/`new_tab`/`search`/`youtube` open the site, and
-`scroll`/`type`/`click`/`screenshot`/tab actions act on that same window, so
-what Stonica does is always what you see. An already-open site (YouTube,
-ChatGPT, DeepSeek) is reused instead of duplicated: `youtube` searches inside
-the existing YouTube tab, `navigate` switches to the matching tab, and only a
-site that is not open gets a new tab. `type` accepts `submit=true` to press
-Enter, `click` opens a video/link by its visible title (Chrome find bar, with
-an OCR fallback for wrapped titles), and `copy`/`page_text` first click the
-page body to focus it, then send Ctrl+A and Ctrl+C - so the copied text is the
-page text, ready to paste into Notepad. `computer_control` is for other apps
-(Notepad, Explorer), not web pages.
-
-**Playwright mode (opt-in).** Install the bundled Playwright MCP server when
-you want DOM-level automation. In this mode `browser_control` and the
-`mcp__playwright__browser_*` tools act on the Playwright-controlled tab in your
-own Chrome profile, so existing logins already work:
-
-- Every `browser_control` action is Playwright-backed: navigate, new_tab,
-  search, youtube, tabs, `scroll`, `type` (finds the editable input itself;
-  `submit=true` presses Enter), `click` by visible text, `screenshot`, `back`,
-  `forward`, `refresh`, `page_text` (read visible page text) and `copy`
-  (copies the page text to the clipboard, ready to paste into Notepad).
-  Typing, scrolling or screenshots therefore never go to a different OS window.
-- For exact DOM work use `browser_snapshot` first; when a snapshot is truncated
-  or the input is missing, `browser_find` (text or regex) returns the element's
-  `ref`, which is passed to `browser_type` / `browser_click` /
-  `browser_select_option` / `browser_fill_form`. A chat send is
-  `browser_type(..., submit=true)` or clicking Send / pressing Enter, verified
-  with another snapshot.
-- While a browser window is in front, `computer_control` type/click/scroll/key
-  is forwarded to the Playwright page; for other apps it stays normal
-  keyboard/mouse control.
-- A site already open in a Playwright tab is reused instead of duplicated
-  (including redirect aliases such as `chat.openai.com`/`chatgpt.com` and
-  same-site pages), and the session caps at eight Playwright tabs. Playwright
-  controls its own tab in the "Stonica" group; `list_tabs` / `switch_tab` /
-  `close_tab` apply to those tabs, and a close returns the fresh tab list so
-  stale numbers are not reused. If a snapshot shows `about:blank`, the fix is
-  `browser_control(action=navigate, url=...)`, not switching Chrome tabs.
-
-Snapshot and `browser_find` results get a larger budget than other tool output
-(32k/16k) and, if a huge page must still be shortened, keep both the head and
-the tail of the accessibility tree - the main chat content and input box live
-at the end, so they are no longer cut off.
-
-Setup (only when you enable Playwright mode - it is off by default):
-
-1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
-   in Chrome and set `"enabled": true` under the `playwright` entry in
-   `config/mcp_servers.json`.
-2. Start Stonica. Stonica finds the Chrome/Edge profile that actually has the
-   extension (the last-used profile, e.g. `Profile 5`, not only `Default`) and
-   passes `--profile-dir-name` to the server, so the "Playwright Extension not
-   found" error does not appear on multi-profile browsers.
-3. The first browser action opens a connect page - approve it and pick the tabs
-   (or a tab group) it may control. To skip that prompt on every restart, open
-   the extension's **Manage clients** page in Chrome, copy the
-   `PLAYWRIGHT_MCP_EXTENSION_TOKEN=...` line and put it under `env` of the
-   `playwright` entry in `config/mcp_servers.json` (that file is local and
-   gitignored).
-4. The server runs as the `playwright` entry in `config/mcp_servers.json`
-   (`--extension --browser chrome`), with a narrow allowlist: snapshot, find,
-   click, type, fill form, select option, press key, hover, tabs, navigate,
-   screenshot, wait. Code execution, cookie/storage writes, uploads and browser
-   close are not exposed. `browser_control` uses an internal fixed
-   `browser_evaluate` helper only for scrolling and reading page text.
+- `open` brings the existing Chrome window to the front (or launches it).
+- `new_tab` opens a blank tab; pass `url` to load a page in it.
+- `navigate` loads a URL or site name. The current tab is reused only when it
+  is empty; an occupied tab is never overwritten - the page opens in a fresh
+  tab. Site names such as `youtube`, `google maps` or `wikipedia`, and queries
+  like `youtube cricket highlights`, are resolved to the right URL.
+- `search` runs a Google search. `youtube` plays the top ranked non-Shorts
+  result; `youtube_search` shows the results page instead.
+- `list_tabs`, `switch_tab` (by number or title fragment), `next_tab`,
+  `prev_tab`, `close_tab` and `reopen_tab` manage open tabs.
+- `open_link` opens a search or YouTube result by its visible text or result
+  number; `click` clicks something visible on the page (by text, visible video
+  index, screen coordinates or a described element located through OCR).
+- `scroll`, `back` and `get_text` scroll the page, go back, and read the page's
+  visible text.
 
 It confirms before submitting a form, sending a message or buying anything
 unless the user already explicitly asked for that action.
