@@ -139,6 +139,16 @@ _WRITE_TOKENS = frozenset(
 _NAME_SAFE = re.compile(r"[^A-Za-z0-9_]")
 _GEMINI_NAME_MAX = 64
 _RESULT_LIMIT = 12_000
+# Accessibility snapshots put the sidebar/history first and the actual main
+# content (including the chat input) at the very end. Truncating only the tail
+# cut that input off. Snapshot/find results get a larger budget and keep both
+# ends so the page's main controls survive truncation.
+_TOOL_RESULT_LIMITS = {
+    "browser_snapshot": 32_000,
+    "browser_find": 16_000,
+}
+_HEAD_TAIL_RESULTS = frozenset({"browser_snapshot", "browser_find"})
+_HEAD_KEEP = 4_000
 
 _PLAYWRIGHT_EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
 
@@ -453,7 +463,30 @@ def _parameters_schema(schema: Any) -> dict:
     return converted
 
 
-def _format_call_result(result: Any) -> str:
+def _truncate_result(text: str, tool_name: str = "") -> str:
+    """Keep tool output within budget without losing the useful end of a page.
+
+    Generic outputs keep their head. Page snapshots/find results keep the head
+    AND the tail (main content lives at the end of an accessibility tree) and
+    tell the model how to fetch a smaller slice with browser_find.
+    """
+    limit = _TOOL_RESULT_LIMITS.get(tool_name, _RESULT_LIMIT)
+    if len(text) <= limit:
+        return text
+    if tool_name in _HEAD_TAIL_RESULTS:
+        head = min(_HEAD_KEEP, limit // 4)
+        tail = limit - head
+        omitted = len(text) - head - tail
+        marker = (
+            f"\n…({omitted} chars omitted from the middle — use "
+            "mcp__playwright__browser_find with text or regex to locate a specific "
+            "element and its ref)…\n"
+        )
+        return text[:head] + marker + text[-tail:]
+    return text[:limit] + "\n…(truncated)"
+
+
+def _format_call_result(result: Any, tool_name: str = "") -> str:
     """Flatten an MCP CallToolResult into text the model can read."""
     pieces: list[str] = []
     for block in getattr(result, "content", None) or []:
@@ -476,9 +509,7 @@ def _format_call_result(result: Any) -> str:
         )
     if getattr(result, "isError", False):
         text = "Error: " + text
-    if len(text) > _RESULT_LIMIT:
-        text = text[:_RESULT_LIMIT] + "\n…(truncated)"
-    return text
+    return _truncate_result(text, tool_name)
 
 
 def _exception_detail(exc: BaseException) -> str:
@@ -1233,7 +1264,7 @@ class McpManager:
         if state.session is None:
             return f"The '{state.name}' MCP server is not connected."
         result = await state.session.call_tool(tool_name, arguments=args)
-        return _format_call_result(result)
+        return _format_call_result(result, tool_name)
 
     def _rebuild_declarations(self) -> None:
         """Caller holds self._lock."""

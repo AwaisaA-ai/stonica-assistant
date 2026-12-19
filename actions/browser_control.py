@@ -14,7 +14,7 @@ import platform
 import re
 import time
 import webbrowser
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 _SYSTEM = platform.system()
 
@@ -72,19 +72,102 @@ def _clean_title(title: str) -> str:
 
 
 _OPEN_DEDUPE_SECONDS = 3.0
+_MAX_PW_TABS = 8
+_HOST_ALIASES = {
+    # chat.openai.com redirects to chatgpt.com, so both are the same site.
+    "chat.openai.com": "chatgpt.com",
+}
 _last_open = {"url": "", "at": 0.0}
 
 
+def _canonical_host(host: str) -> str:
+    host = (host or "").strip().lower().strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return _HOST_ALIASES.get(host, host)
+
+
+def _url_key(value: str) -> str:
+    """Comparison key for tabs/URLs: alias hosts, no www/trailing slash/fragment."""
+    raw = (value or "").strip().strip('"')
+    if not raw or raw.startswith(
+        ("about:", "chrome:", "chrome-error:", "file:", "javascript:", "data:")
+    ):
+        return raw.lower().rstrip("/")
+    try:
+        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return raw.lower().rstrip("/")
+    host = _canonical_host(parsed.hostname or "")
+    if not host:
+        return raw.lower().rstrip("/")
+    port = ""
+    with contextlib.suppress(ValueError):
+        if parsed.port and parsed.port not in (80, 443):
+            port = f":{parsed.port}"
+    path = (parsed.path or "").rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{host}{port}{path}{query}"
+
+
 def _already_opened(url: str) -> bool:
+    key = _url_key(url)
     return (
-        _last_open["url"] == url
+        bool(key)
+        and _last_open["url"] == key
         and (time.monotonic() - float(_last_open["at"])) < _OPEN_DEDUPE_SECONDS
     )
 
 
 def _remember_opened(url: str) -> None:
-    _last_open["url"] = url
+    _last_open["url"] = _url_key(url)
     _last_open["at"] = time.monotonic()
+
+
+def _split_url(value: str) -> tuple[str, str, str]:
+    """(canonical host, path without trailing slash, query) for http(s) URLs."""
+    raw = (value or "").strip().strip('"')
+    if not raw or raw.startswith(
+        ("about:", "chrome:", "chrome-error:", "file:", "javascript:", "data:")
+    ):
+        return "", "", ""
+    try:
+        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return "", "", ""
+    return (
+        _canonical_host(parsed.hostname or ""),
+        (parsed.path or "").rstrip("/"),
+        parsed.query,
+    )
+
+
+def _url_host(value: str) -> str:
+    return _split_url(value)[0]
+
+
+def _is_site_root(value: str) -> bool:
+    host, path, query = _split_url(value)
+    return bool(host) and not path and not query
+
+
+def _find_open_tab(rows: list[dict], target: str, same_site: bool = False) -> dict | None:
+    """Existing Playwright tab already showing `target`, preferring the current one.
+
+    Exact canonical URL wins. A root URL ("https://chat.deepseek.com") or a
+    new_tab request also matches any tab on the same site, because a site with
+    a conversation open (chat.deepseek.com/a/chat/s/...) is still that site
+    and must not be duplicated.
+    """
+    key = _url_key(target)
+    if not key:
+        return None
+    matches = [row for row in rows if _url_key(row.get("url", "")) == key]
+    if not matches and (same_site or _is_site_root(target)):
+        host = _url_host(target)
+        if host:
+            matches = [row for row in rows if _url_host(row.get("url", "")) == host]
+    return next((r for r in matches if r.get("current")), matches[0] if matches else None)
 
 
 def _open(url: str, new_tab: bool = False) -> None:
@@ -110,17 +193,35 @@ def _playwright_manager():
     return None
 
 
-def _playwright_open(url: str, new_tab: bool = False) -> str:
-    """Open url in the Playwright-controlled Chrome tab.
+def _playwright_open(url: str, new_tab: bool = False) -> tuple[str, bool]:
+    """Open url in the Playwright-controlled Chrome tab, reusing existing tabs.
 
-    Returns the tool output, or '' when Playwright is not available. When it
-    IS available we never fall back to webbrowser: mixing the two openers is
-    what produced two tabs (one OS-opened tab plus Playwright's own tab).
+    Returns (message, success). An empty message means Playwright is not
+    available and the caller may fall back to webbrowser. When Playwright IS
+    available we never fall back on error: mixing the two openers is what
+    produced duplicate tabs. A site that already has a tab is selected instead
+    of navigated or opened again, so redirects/aliases cannot pile up tabs.
     """
     manager = _playwright_manager()
     if manager is None:
-        return ""
+        return "", False
+    raw_tabs = _pw_tabs(manager, "list")
+    rows = [] if _is_tool_error(raw_tabs) else _parse_tabs(raw_tabs)
+    match = _find_open_tab(rows, url, same_site=new_tab)
+    if match is not None:
+        out = _pw_tabs(manager, "select", index=match["index"])
+        if _is_tool_error(out):
+            return out, False
+        return (
+            f"{url} is already open in tab {match['index']} ({match['title']}). "
+            "Switched to that tab instead of opening another one."
+        ), True
     if new_tab:
+        if len(rows) >= _MAX_PW_TABS:
+            return (
+                f"There are already {len(rows)} Playwright tabs open; not opening another. "
+                "Use browser_control(action=switch_tab, tab=...) to pick one, or close_tab first."
+            ), False
         result = manager.call_tool(
             "mcp__playwright__browser_tabs",
             {"action": "new", "url": url},
@@ -132,7 +233,9 @@ def _playwright_open(url: str, new_tab: bool = False) -> str:
             {"url": url},
             timeout=90.0,
         )
-    return str(result or "(no output)")
+    text = str(result or "(no output)")
+    ok = not text.startswith(("Error:", "MCP tool", "The '"))
+    return text, ok
 
 
 _TAB_LINE = re.compile(
@@ -196,9 +299,9 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             target = _url(url or query)
             if _already_opened(target):
                 return f"{target} was already opened a moment ago."
-            result = _playwright_open(target)
+            result, ok = _playwright_open(target)
             if result:
-                if not result.startswith(("Error:", "MCP tool", "The '")):
+                if ok:
                     _remember_opened(target)
                 return result
             _open(target)
@@ -209,9 +312,9 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             target = _url(url or query) if (url or query) else "https://www.google.com"
             if _already_opened(target):
                 return f"{target} was already opened a moment ago."
-            result = _playwright_open(target, new_tab=True)
+            result, ok = _playwright_open(target, new_tab=True)
             if result:
-                if not result.startswith(("Error:", "MCP tool", "The '")):
+                if ok:
                     _remember_opened(target)
                 return result
             _open(target, new_tab=True)
@@ -225,9 +328,9 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             target = "https://www.google.com/search?q=" + quote_plus(term)
             if _already_opened(target):
                 return "That search was already opened a moment ago."
-            result = _playwright_open(target)
+            result, ok = _playwright_open(target)
             if result:
-                if not result.startswith(("Error:", "MCP tool", "The '")):
+                if ok:
                     _remember_opened(target)
                 return f"Searched Google for '{term}'.\n{result}"
             _open(target)
@@ -241,9 +344,9 @@ def browser_control(parameters: dict, player=None, session_memory=None) -> str:
             target = "https://www.youtube.com/results?search_query=" + quote_plus(term)
             if _already_opened(target):
                 return "That YouTube search was already opened a moment ago."
-            result = _playwright_open(target)
+            result, ok = _playwright_open(target)
             if result:
-                if not result.startswith(("Error:", "MCP tool", "The '")):
+                if ok:
                     _remember_opened(target)
                 return f"Searching YouTube for '{term}'.\n{result}"
             _open(target)
@@ -453,17 +556,19 @@ TOOL = {
         "Playwright MCP is connected, navigate/new_tab/search/youtube open in the "
         "same Chrome tab that the mcp__playwright__browser_* tools control, and "
         "list_tabs/switch_tab/close_tab operate on those Playwright-controlled "
-        "tabs only - never on the user's other Chrome tabs. A blank/about:blank "
-        "snapshot means no page is open in the Playwright tab: call "
-        "browser_control(action=navigate, url=...) instead of switch_tab. To go "
-        "to a site the user has open in another Chrome tab, navigate to that "
-        "site's URL in the Playwright tab (same profile, same logins). One "
-        "request needs only one navigate call - never call "
-        "mcp__playwright__browser_navigate or browser_tabs(new) again after it. "
-        "Use new_tab only when the user explicitly asks for a new tab. For "
-        "in-page DOM work (click a link or button by its name, fill a form, "
-        "select an option, read the page) use the mcp__playwright__browser_* "
-        "tools with a snapshot first."
+        "tabs only. A site already open in a Playwright tab is reused (switched "
+        "to) instead of opened again. A blank/about:blank snapshot means no page "
+        "is open in the Playwright tab: call browser_control(action=navigate, "
+        "url=...) instead of switch_tab. To go to a site the user has open in "
+        "another Chrome tab, navigate to that site's URL in the Playwright tab "
+        "(same profile, same logins). One request needs only one navigate call. "
+        "Use new_tab only when the user explicitly asks for a new tab; never "
+        "open sites the user did not ask for. For in-page DOM work (type in a "
+        "chat box, click a button, fill a form, read the page) use the "
+        "mcp__playwright__browser_* tools: snapshot first; if the snapshot is "
+        "truncated or the input box is not visible, use browser_find and pass "
+        "the ref it returns to browser_type or browser_click - never type "
+        "blindly with computer_control."
     ),
     "parameters": {
         "type": "OBJECT",

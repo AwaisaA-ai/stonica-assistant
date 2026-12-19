@@ -223,17 +223,25 @@ Core tools handled inline in `main.py`: `save_memory`, `save_note`,
 ### Browser automation (Playwright MCP)
 
 `browser_control` handles navigation and window-level work. In-page work
-(clicking a named link or button, filling a form, selecting an option, reading
-a page) goes through the bundled Playwright MCP server, which drives your own
-Chrome so existing logins already work. When Playwright is connected,
-`browser_control` navigation delegates to the Playwright tab, so opening a site
-and then snapshotting/clicking it uses one tab instead of two. Playwright
-controls its own tab in the "Stonica" group: your other open Chrome tabs are
-not part of the session, so "go to that site" opens the site in the Playwright
-tab (same profile, same logins), and `list_tabs` / `switch_tab` / `close_tab`
-apply to the Playwright-controlled tabs. If a snapshot shows `about:blank`,
-the fix is a `browser_control(action=navigate, url=...)` call, not switching
-Chrome tabs.
+(clicking a named link or button, typing in a chat box, filling a form,
+selecting an option, reading a page) goes through the bundled Playwright MCP
+server, which drives your own Chrome so existing logins already work. When
+Playwright is connected, `browser_control` navigation delegates to the
+Playwright tab, so opening a site and then snapshotting/clicking it uses one
+tab instead of two. A site that is already open in a Playwright tab is reused
+(switched to) instead of opened again - including redirect aliases such as
+`chat.openai.com`/`chatgpt.com` and same-site pages - and the session refuses
+to grow past eight Playwright tabs. Playwright controls its own tab in the
+"Stonica" group: your other open Chrome tabs are not part of the session, so
+"go to that site" opens the site in the Playwright tab (same profile, same
+logins), and `list_tabs` / `switch_tab` / `close_tab` apply to the
+Playwright-controlled tabs. If a snapshot shows `about:blank`, the fix is a
+`browser_control(action=navigate, url=...)` call, not switching Chrome tabs.
+
+Snapshot and `browser_find` results get a larger budget than other tool output
+(32k/16k) and, if a huge page must still be shortened, keep both the head and
+the tail of the accessibility tree - the main chat content and input box live
+at the end, so they are no longer cut off.
 
 1. Install the [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
    in Chrome.
@@ -253,8 +261,15 @@ Chrome tabs.
    screenshot. Code execution, cookie/storage writes, uploads and browser close
    are not exposed.
 
-The model is told to snapshot first and use the element refs from the snapshot,
-and to confirm before submitting a form, sending a message or buying anything.
+The model is told to snapshot first and use the element refs from the snapshot;
+when a snapshot is truncated or the input box is missing, it uses
+`browser_find` to locate the element and its `ref`, then `browser_type` /
+`browser_click` on that exact ref (a chat send is `browser_type(...,
+submit=true)` or clicking Send / pressing Enter, verified with another
+snapshot). `computer_control` is only a fallback when Playwright is
+unavailable, never blind typing on a web page. It confirms before submitting a
+form, sending a message or buying anything unless the user already explicitly
+asked for that action.
 
 ---
 

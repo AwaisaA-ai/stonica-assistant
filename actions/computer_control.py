@@ -145,7 +145,7 @@ def computer_control(parameters: dict, player=None, session_memory=None) -> str:
             gui.hotkey(*parts)
             return f"Pressed {'+'.join(parts)}."
 
-        if action == "press":
+        if action in ("press", "key"):
             key = str(parameters.get("key") or "").strip()
             if not key:
                 return "Which key should I press?"
@@ -231,8 +231,10 @@ TOOL = {
     "name": "computer_control",
     "description": (
         "Direct mouse and keyboard control: type, click, double_click, "
-        "right_click, hotkey, press, scroll, move, wait, screenshot, "
-        "focus_window, screen_find, screen_click, random_data, user_data."
+        "right_click, hotkey, press (alias: key), scroll, move, wait, "
+        "screenshot, focus_window, screen_find, screen_click, random_data, "
+        "user_data. Do not use this to type into a web page while Playwright "
+        "is connected; use the mcp__playwright__browser_* tools instead."
     ),
     "parameters": {
         "type": "OBJECT",
